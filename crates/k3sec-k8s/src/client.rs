@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use kube::config::{KubeConfigOptions, Kubeconfig};
+use kube::runtime::watcher;
 use kube::{Client, Config};
+
+use crate::access::{self, Perm};
 
 /// Build a [`Client`], either from an explicit kubeconfig path or the ambient
 /// configuration (`$KUBECONFIG`, `~/.kube/config`, or in-cluster).
@@ -38,13 +41,51 @@ pub fn build_incluster_client() -> Result<Client> {
     Client::try_from(config).context("failed to construct Kubernetes client")
 }
 
-/// Perform a trivial API call so connection/RBAC problems surface up-front with
-/// a readable message, before we start long-running watches.
-pub async fn preflight(client: &Client) -> Result<()> {
-    client.apiserver_version().await.context(
-        "cannot reach the Kubernetes API server (check your kubeconfig, network, and RBAC)",
-    )?;
+/// Check, before any long-running watch, that the API server answers and that
+/// this identity holds the permissions the enabled sources need: a missing
+/// `required` one is an error naming it, a missing `optional` one a warning
+/// (that part runs degraded).
+pub async fn preflight(client: &Client, required: &[Perm], optional: &[Perm]) -> Result<()> {
+    client
+        .apiserver_version()
+        .await
+        .context("cannot reach the Kubernetes API server (check your kubeconfig and network)")?;
+    let lacking = access::missing(client, required).await?;
+    if !lacking.is_empty() {
+        let who = access::whoami(client).await;
+        anyhow::bail!(
+            "{}; {}",
+            access::forbidden(&who, &lacking),
+            access::RBAC_HINT
+        );
+    }
+    let lacking = access::missing(client, optional).await?;
+    if !lacking.is_empty() {
+        let who = access::whoami(client).await;
+        tracing::warn!("running degraded: {}", access::forbidden(&who, &lacking));
+    }
     Ok(())
+}
+
+/// Log a watcher error: a `403` once at `warn` (until the watch works again,
+/// `warned` is reset by the caller on success), anything else at `debug`.
+/// The watcher retries either way: a fixed RBAC resumes it.
+pub fn watch_error(what: &str, e: &watcher::Error, warned: &mut bool) {
+    use kube::Error::Api;
+    use watcher::Error::*;
+    let forbidden = match e {
+        InitialListFailed(Api(s)) | WatchStartFailed(Api(s)) | WatchFailed(Api(s)) => {
+            s.is_forbidden()
+        }
+        WatchError(s) => s.is_forbidden(),
+        _ => false,
+    };
+    if !forbidden {
+        tracing::debug!(error = %e, "recoverable {what} watcher error");
+    } else if !*warned {
+        *warned = true;
+        tracing::warn!(error = %e, "{what} watch forbidden (RBAC), retrying; {}", access::RBAC_HINT);
+    }
 }
 
 /// Exponential backoff with a ceiling, used to space out watch reconnections.

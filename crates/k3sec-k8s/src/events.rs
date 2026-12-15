@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Event as K8sEvent;
-use kube::runtime::watcher;
 use kube::runtime::watcher::Event as WatchEvent;
+use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client};
 use tokio_util::sync::CancellationToken;
 
@@ -108,7 +108,10 @@ async fn run_once(
         None => Api::all(client.clone()),
     };
 
-    let mut stream = watcher(api, watcher::Config::default().any_semantic()).boxed();
+    let mut stream = watcher(api, watcher::Config::default().any_semantic())
+        .default_backoff()
+        .boxed();
+    let mut warned = false;
 
     // Only populated while replaying backlog (rollback && first sync).
     let mut backlog: Vec<SecEvent> = Vec::new();
@@ -119,6 +122,7 @@ async fn run_once(
             item = stream.next() => match item {
                 Some(Ok(ev)) => {
                     backoff.reset();
+                    warned = false;
                     match ev {
                         // Live change after the initial sync: always emitted.
                         WatchEvent::Apply(e) => {
@@ -148,7 +152,7 @@ async fn run_once(
                     }
                 }
                 // The watcher yields recoverable errors and keeps going.
-                Some(Err(e)) => tracing::debug!(error = %e, "recoverable watcher error"),
+                Some(Err(e)) => crate::watch_error("event", &e, &mut warned),
                 None => return Err(anyhow!("event watch stream ended unexpectedly")),
             }
         }

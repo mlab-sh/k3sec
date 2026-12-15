@@ -14,7 +14,7 @@ use k3sec_core::{EventSource, OutputFormat, Printer, ScanRequest};
 use k3sec_engine::{DetectionEngine, EngineConfig};
 use k3sec_inventory::{check_root_access, ExecObservation, LangLimits, VulnWatcher};
 use k3sec_k8s::{
-    build_client, preflight, K8sEventSource, K8sLogSource, NodePodResolver, PodNotify,
+    access, build_client, preflight, K8sEventSource, K8sLogSource, NodePodResolver, PodNotify,
 };
 use k3sec_probe::{EbpfSource, KindFilter, ProbeConfig, ProbeKind};
 
@@ -176,7 +176,19 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
         // Establish and validate the connection up-front so kubeconfig/RBAC errors
         // are reported clearly before any long-running watch starts.
         let client = build_client(kubeconfig.as_deref()).await?;
-        preflight(&client).await?;
+        // --ebpf only loses pod attribution without pods; --vulns finds no container.
+        let ns = args.namespace.as_deref();
+        let mut required = access::needs("k8s_events", ns);
+        if args.logs {
+            required.extend(access::needs("logs", ns));
+        }
+        let mut optional = Vec::new();
+        if args.vulns {
+            required.extend(access::needs("pods", None));
+        } else if args.ebpf {
+            optional.extend(access::needs("pods", None));
+        }
+        preflight(&client, &required, &optional).await?;
 
         // Assemble the active sources. The output pipeline treats them uniformly.
         sources.push(Box::new(K8sEventSource::new(

@@ -117,12 +117,21 @@ pub async fn cluster_id(client: &Client) -> Option<String> {
 
 /// The node this process runs on, when it runs in a pod: its own pod (the
 /// hostname, in the namespace of its service account) gives `spec.nodeName`.
-pub async fn own_node(client: &Client) -> Option<String> {
-    let pod = hostname()?;
-    let ns =
-        std::fs::read_to_string("/var/run/secrets/kubernetes.io/serviceaccount/namespace").ok()?;
-    let api: Api<Pod> = Api::namespaced(client.clone(), ns.trim());
-    api.get(&pod).await.ok()?.spec?.node_name
+/// `Ok(None)` outside a pod; `Err` when the pod can't be read (RBAC).
+pub async fn own_node(client: &Client) -> Result<Option<String>> {
+    let Some(pod) = hostname() else {
+        return Ok(None);
+    };
+    let Ok(ns) = std::fs::read_to_string("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
+    else {
+        return Ok(None);
+    };
+    let ns = ns.trim();
+    let api: Api<Pod> = Api::namespaced(client.clone(), ns);
+    let pod = api.get(&pod).await.with_context(|| {
+        format!("cannot read its own pod {ns}/{pod} to find the node (RBAC: get pods)")
+    })?;
+    Ok(pod.spec.and_then(|s| s.node_name))
 }
 
 fn hostname() -> Option<String> {

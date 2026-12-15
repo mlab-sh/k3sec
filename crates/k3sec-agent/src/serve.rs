@@ -193,7 +193,7 @@ async fn init(settings: ciborium::Value, work_dir: PathBuf, writer: Writer) -> R
     {
         Some(n) => n,
         None => k3sec_k8s::own_node(&client)
-            .await
+            .await?
             .context("node unknown: set `node` in [tools.k3sec.settings]")?,
     };
 
@@ -240,8 +240,8 @@ async fn init(settings: ciborium::Value, work_dir: PathBuf, writer: Writer) -> R
         dropped,
     ));
     tokio::spawn(inventories(inv_rx, shared.clone(), writer.clone()));
-    tokio::spawn(facts(client, shared.clone()));
-    tokio::spawn(heartbeat(shared.clone(), writer));
+    tokio::spawn(facts(client.clone(), shared.clone()));
+    tokio::spawn(heartbeat(client, shared.clone(), writer));
 
     restart(&shared, &deps).await;
     if let Ok(mut s) = shared.lock() {
@@ -261,6 +261,71 @@ async fn restart(shared: &Shared, deps: &Deps) {
     let p = Pipeline::start(deps, &eff);
     if let Ok(mut s) = shared.lock() {
         s.pipeline = Some(p);
+    }
+    check_access(&deps.client, shared).await;
+}
+
+/// Put the RBAC of each enabled API source in its `status` state, so mlab
+/// knows what is not monitored: `failed` + `forbidden for <who>: <perms>`
+/// while a permission is missing, `running` again once granted (the watches
+/// retry on their own). Without pods, `ebpf` runs unattributed: `running` +
+/// `degraded: forbidden …`. Failures of another cause are left alone.
+async fn check_access(client: &Client, shared: &Shared) {
+    use k3sec_k8s::access::{forbidden, missing, needs, whoami};
+    let Some((eff, states)) = shared
+        .lock()
+        .ok()
+        .map(|s| (s.effective.clone(), s.states.clone()))
+    else {
+        return;
+    };
+    let src = eff.config.sources;
+    let one_ns = (eff.namespaces.len() == 1).then(|| eff.namespaces[0].as_str());
+    let mut who = None;
+    for (name, on, perms) in [
+        ("k8s_events", src.k8s_events, needs("k8s_events", one_ns)),
+        ("logs", src.logs, needs("logs", one_ns)),
+        ("vulns", src.vulns, needs("pods", None)),
+        ("ebpf", src.ebpf, needs("pods", None)),
+    ] {
+        let current = states.lock().ok().and_then(|m| m.get(name).cloned());
+        let Some(current) = current.filter(|_| on) else {
+            continue;
+        };
+        let ours = current
+            .error
+            .as_deref()
+            .is_none_or(|e| e.starts_with("forbidden") || e.starts_with("degraded: forbidden"));
+        if !ours || current.state == "off" {
+            continue;
+        }
+        let lacking = match missing(client, &perms).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::debug!("RBAC check skipped: {e:#}");
+                return;
+            }
+        };
+        let (state, error) = if lacking.is_empty() {
+            ("running", None)
+        } else {
+            if who.is_none() {
+                who = Some(whoami(client).await);
+            }
+            let msg = forbidden(who.as_deref().unwrap_or_default(), &lacking);
+            if name == "ebpf" {
+                ("running", Some(format!("degraded: {msg}")))
+            } else {
+                ("failed", Some(msg))
+            }
+        };
+        if current.state != state || current.error != error {
+            match &error {
+                Some(e) => tracing::warn!(source = name, "{e}"),
+                None => tracing::info!(source = name, "RBAC granted, source running"),
+            }
+            crate::pipeline::set_state(&states, name, state, error);
+        }
     }
 }
 
@@ -377,12 +442,14 @@ async fn facts(client: Client, shared: Shared) {
     }
 }
 
-async fn heartbeat(shared: Shared, writer: Writer) {
+async fn heartbeat(client: Client, shared: Shared, writer: Writer) {
     // The first one after the start-up facts (cluster id, node versions).
     tokio::time::sleep(Duration::from_secs(10)).await;
     let mut tick = tokio::time::interval(HEARTBEAT);
     loop {
         tick.tick().await;
+        // RBAC can be granted or revoked while running.
+        check_access(&client, &shared).await;
         let Some(st) = shared.lock().ok().map(|s| status(&s)) else {
             return;
         };

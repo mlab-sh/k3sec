@@ -14,7 +14,7 @@ use k3sec_inventory::{
     check_root_access, group_by_image, match_images, node_inventory, pids_by_container, scan_image,
     Cache, ImageInventory, LangLimits, MlabClient, VulnSeverity,
 };
-use k3sec_k8s::{build_client, list_node_containers, node_versions, preflight};
+use k3sec_k8s::{build_client, list_node_containers, node_versions, preflight, Perm};
 
 /// What to inventory (shared by `inventory` and `vulns`).
 #[derive(Debug, Args)]
@@ -186,7 +186,12 @@ async fn cluster_containers(
     scope: &ScopeArgs,
 ) -> Result<(Option<NodeVersions>, Vec<PodContainer>)> {
     let client = build_client(kubeconfig.as_deref()).await?;
-    preflight(&client).await?;
+    let required = [Perm::new("list", "pods", scope.namespace.as_deref())];
+    let optional = [
+        Perm::new("get", "nodes", None),
+        Perm::new("list", "nodes", None),
+    ];
+    preflight(&client, &required, &optional).await?;
 
     let node_name = scope
         .node

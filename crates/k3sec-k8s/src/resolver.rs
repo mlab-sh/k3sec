@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Pod;
-use kube::runtime::watcher;
 use kube::runtime::watcher::Event as WatchEvent;
+use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -103,12 +103,16 @@ impl NodePodResolver {
         if let Some(node) = node {
             config = config.fields(&format!("spec.nodeName={node}"));
         }
-        let mut stream = watcher(api, config).boxed();
+        let mut stream = watcher(api, config).default_backoff().boxed();
+        let mut warned = false;
 
         while let Some(item) = tokio::select! {
             _ = cancel.cancelled() => None,
             item = stream.next() => Some(item),
         } {
+            if matches!(item, Some(Ok(_))) {
+                warned = false;
+            }
             match item {
                 Some(Ok(WatchEvent::Apply(pod))) => {
                     self.index_pod(&pod);
@@ -121,7 +125,7 @@ impl NodePodResolver {
                 }
                 Some(Ok(WatchEvent::Delete(pod))) => self.forget_pod(&pod),
                 Some(Ok(_)) => {}
-                Some(Err(e)) => tracing::debug!(error = %e, "recoverable resolver watcher error"),
+                Some(Err(e)) => crate::watch_error("resolver pod", &e, &mut warned),
                 None => return Ok(()), // stream ended or cancelled
             }
         }

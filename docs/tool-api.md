@@ -193,3 +193,9 @@ Status {api_version, k3sec_version, boot_id, started_at, node, cluster_id?, node
 ```
 
 Rulesets are listed by name: host paths never leave the node.
+
+A source without the RBAC it needs is `failed` with `error: "forbidden for
+<identity>: <verb> <resource> (<scope>), …"`: it monitors nothing. `ebpf`
+without pods stays `running` with `error: "degraded: forbidden for …"`
+(events not attributed to pods). RBAC is checked at start, on `configure` and
+every heartbeat: a source goes back to `running` once granted.

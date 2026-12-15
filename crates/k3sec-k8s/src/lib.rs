@@ -6,13 +6,15 @@
 //! [`build_client`] / [`preflight`] handle connection setup and up-front,
 //! readable error reporting for kubeconfig / connectivity / RBAC problems.
 
+pub mod access;
 pub mod client;
 pub mod events;
 pub mod logs;
 pub mod resolver;
 pub mod workload;
 
-pub use client::{build_client, build_incluster_client, preflight, Backoff};
+pub use access::Perm;
+pub use client::{build_client, build_incluster_client, preflight, watch_error, Backoff};
 pub use events::K8sEventSource;
 pub use logs::K8sLogSource;
 pub use resolver::{NodePodResolver, PodNotify};

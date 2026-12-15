@@ -5,6 +5,21 @@ All notable changes to k3sec are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Missing RBAC no longer fails silently** (#2). `watch`, `inventory` and
+  `vulns` check the permissions they need up front (`SelfSubjectAccessReview`)
+  and stop with `forbidden for <service account>: <permissions>`; optional
+  ones (pods for `--ebpf`, nodes) warn and run degraded. A watch that gets
+  `403` logs it once at `warn` instead of retrying at `debug` with no delay:
+  the watchers now back off.
+- **`k3sec serve` reports what it does not monitor**: a source missing RBAC is
+  `failed` with `error: "forbidden for …"` in `status`, re-checked every
+  heartbeat. A forbidden own-pod read names the cause instead of `node
+  unknown`.
+
 ## [v1.7.0]
 
 ### Added

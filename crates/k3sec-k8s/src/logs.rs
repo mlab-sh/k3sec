@@ -16,8 +16,8 @@ use chrono::{DateTime, Utc};
 use futures::{AsyncBufReadExt, StreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::LogParams;
-use kube::runtime::watcher;
 use kube::runtime::watcher::Event as WatchEvent;
+use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client};
 use tokio_util::sync::CancellationToken;
 
@@ -103,7 +103,10 @@ async fn discover_once(
         None => Api::all(client.clone()),
     };
 
-    let mut stream = watcher(api, watcher::Config::default()).boxed();
+    let mut stream = watcher(api, watcher::Config::default())
+        .default_backoff()
+        .boxed();
+    let mut warned = false;
 
     loop {
         tokio::select! {
@@ -111,6 +114,7 @@ async fn discover_once(
             item = stream.next() => match item {
                 Some(Ok(ev)) => {
                     backoff.reset();
+                    warned = false;
                     match ev {
                         WatchEvent::Apply(pod) | WatchEvent::InitApply(pod) => {
                             spawn_container_tasks(client, &pod, sink, cancel, followed);
@@ -118,7 +122,7 @@ async fn discover_once(
                         _ => {}
                     }
                 }
-                Some(Err(e)) => tracing::debug!(error = %e, "recoverable pod watcher error"),
+                Some(Err(e)) => crate::watch_error("pod", &e, &mut warned),
                 None => return Err(anyhow!("pod watch stream ended unexpectedly")),
             }
         }

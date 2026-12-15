@@ -41,7 +41,7 @@ pub struct Pipeline {
     pub execs: Option<mpsc::Sender<ExecObservation>>,
 }
 
-fn set_state(states: &States, name: &str, state: &str, error: Option<String>) {
+pub(crate) fn set_state(states: &States, name: &str, state: &str, error: Option<String>) {
     if let Ok(mut s) = states.lock() {
         s.insert(
             name.to_string(),

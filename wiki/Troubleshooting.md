@@ -20,16 +20,40 @@ $ k3sec --kubeconfig /nope watch
 error: failed to read kubeconfig at /nope: failed to read kubeconfig from '"/nope"': No such file or directory (os error 2): No such file or directory (os error 2)
 ```
 
-API server down, wrong address or missing RBAC, reported before any watch
-starts:
+API server down or wrong address, reported before any watch starts:
 
 ```text
-error: cannot reach the Kubernetes API server (check your kubeconfig, network, and RBAC): ServiceError: client error (Connect): client error (Connect): tcp connect error: Connection refused (os error 111)
+error: cannot reach the Kubernetes API server (check your kubeconfig and network): ServiceError: client error (Connect): client error (Connect): tcp connect error: Connection refused (os error 111)
 ```
 
 Without `--kubeconfig`: `$KUBECONFIG`, then `~/.kube/config`, then in-cluster.
 On a k3s server node the kubeconfig is `/etc/rancher/k3s/k3s.yaml`; on a k0s
 controller, `/var/lib/k0s/pki/admin.conf`.
+
+## `forbidden for system:serviceaccount:…`
+
+The service account lacks RBAC (ClusterRole missing, not bound, or trimmed).
+k3sec checks the permissions the enabled sources need before starting
+(format shown, not a lab capture):
+
+```text
+error: forbidden for system:serviceaccount:k3sec:k3sec: list events (all namespaces), watch events (all namespaces); grant the ClusterRole of deploy/kubernetes/k3sec.yaml (wiki: Deployment#RBAC)
+```
+
+Apply the ClusterRole and ClusterRoleBinding of [Deployment](Deployment#rbac).
+Optional permissions only warn and run degraded: pods for `--ebpf` (events
+without pod/namespace), nodes for the node stack, `namespaces` for the cluster
+id.
+
+A permission revoked while running is logged once (`… watch forbidden (RBAC),
+retrying`); the watch resumes on its own once it is granted again.
+
+Under mlab-agent (`k3sec serve`) the tool keeps running and says so in
+`status`: the source is `failed` with `error: "forbidden for …"` (for `ebpf`:
+`running` with `error: "degraded: forbidden for …"`), re-checked every minute,
+so mlab shows what is not monitored. Without `node` in the settings, the node
+comes from the tool's own pod: `cannot read its own pod <ns>/<pod> to find
+the node (RBAC: get pods)`.
 
 ## `eBPF probe unavailable`
 
