@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Event as K8sEvent;
+use kube::runtime::watcher;
 use kube::runtime::watcher::Event as WatchEvent;
-use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client};
 use tokio_util::sync::CancellationToken;
 
@@ -108,9 +108,7 @@ async fn run_once(
         None => Api::all(client.clone()),
     };
 
-    let mut stream = watcher(api, watcher::Config::default().any_semantic())
-        .default_backoff()
-        .boxed();
+    let mut stream = crate::watch_stream(api, watcher::Config::default().any_semantic());
     let mut warned = false;
 
     // Only populated while replaying backlog (rollback && first sync).

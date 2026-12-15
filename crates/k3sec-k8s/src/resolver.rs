@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Pod;
+use kube::runtime::watcher;
 use kube::runtime::watcher::Event as WatchEvent;
-use kube::runtime::{watcher, WatchStreamExt};
 use kube::{Api, Client};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -103,7 +103,7 @@ impl NodePodResolver {
         if let Some(node) = node {
             config = config.fields(&format!("spec.nodeName={node}"));
         }
-        let mut stream = watcher(api, config).default_backoff().boxed();
+        let mut stream = crate::watch_stream(api, config);
         let mut warned = false;
 
         while let Some(item) = tokio::select! {

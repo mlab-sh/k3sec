@@ -14,7 +14,9 @@ pub mod resolver;
 pub mod workload;
 
 pub use access::Perm;
-pub use client::{build_client, build_incluster_client, preflight, watch_error, Backoff};
+pub use client::{
+    build_client, build_incluster_client, preflight, watch_error, watch_stream, Backoff,
+};
 pub use events::K8sEventSource;
 pub use logs::K8sLogSource;
 pub use resolver::{NodePodResolver, PodNotify};

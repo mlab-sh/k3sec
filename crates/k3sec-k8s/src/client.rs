@@ -4,8 +4,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
+use k8s_openapi::serde::de::DeserializeOwned;
 use kube::config::{KubeConfigOptions, Kubeconfig};
-use kube::runtime::watcher;
+use kube::runtime::{watcher, WatchStreamExt};
+use kube::{Api, Resource};
 use kube::{Client, Config};
 
 use crate::access::{self, Perm};
@@ -65,6 +69,23 @@ pub async fn preflight(client: &Client, required: &[Perm], optional: &[Perm]) ->
         tracing::warn!("running degraded: {}", access::forbidden(&who, &lacking));
     }
     Ok(())
+}
+
+/// `watcher` with a backoff that holds across retries. The watcher yields
+/// `Init` before every (re-)list and kube's `StreamBackoff` resets on any
+/// `Ok`: left in, a lasting error (a 403) is retried every ~1 s forever.
+/// None of our sources reads `Init`.
+pub fn watch_stream<K>(
+    api: Api<K>,
+    config: watcher::Config,
+) -> BoxStream<'static, watcher::Result<watcher::Event<K>>>
+where
+    K: Resource + Clone + DeserializeOwned + std::fmt::Debug + Send + 'static,
+{
+    watcher(api, config)
+        .try_filter(|e| futures::future::ready(!matches!(e, watcher::Event::Init)))
+        .default_backoff()
+        .boxed()
 }
 
 /// Log a watcher error: a `403` once at `warn` (until the watch works again,
