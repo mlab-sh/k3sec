@@ -52,6 +52,8 @@ futures = "0.3"
 k8s-openapi = { version = "0.29", features = ["latest"] }
 kube = { version = "5.3", default-features = false, features = ["client", "runtime", "rustls-tls", "ring"] }
 owo-colors = "4"
+terminal_size = "0.4"
+unicode-width = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }

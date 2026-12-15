@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use k3sec_core::docker::{notify_new_containers, DockerResolver, Engine, EngineLogSource};
+use k3sec_core::output::SourceState;
 use k3sec_core::{EventSource, OutputFormat, Printer, ScanRequest, Severity};
 use k3sec_engine::{DetectRules, DetectionEngine, EngineConfig};
 use k3sec_inventory::{check_root_access, ExecObservation, LangLimits, VulnWatcher};
@@ -316,7 +317,19 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
     // One bounded channel funnels every producer into a single printer, so
     // concurrent events and log lines never interleave mid-line.
     let (tx, mut rx) = mpsc::channel(1024);
-    let printer = Printer::new(args.output);
+    let printer = std::sync::Arc::new(Printer::new(args.output));
+    let tick_handle = printer.is_live().then(|| {
+        let printer = printer.clone();
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_millis(100));
+            while !cancel.is_cancelled() {
+                every.tick().await;
+                printer.tick();
+            }
+        })
+    });
+    let sink_printer = printer.clone();
 
     // Exec events also feed --vulns reachability (best effort, never blocks).
     let exec_tx = vuln_slot.as_ref().map(|(_, _, _, etx)| etx.clone());
@@ -344,7 +357,7 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
             if min_severity.is_some_and(|min| event.severity < min) {
                 continue;
             }
-            printer.emit(&event);
+            sink_printer.emit(&event);
         }
     });
 
@@ -376,9 +389,15 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
         let name = source.name();
         let tx = tx.clone();
         let cancel = cancel.clone();
+        let printer = printer.clone();
+        printer.source_state(name, SourceState::Running);
         source_handles.push(tokio::spawn(async move {
-            if let Err(e) = source.run(tx, cancel).await {
-                tracing::error!(source = name, "source failed: {e:#}");
+            match source.run(tx, cancel).await {
+                Err(e) => {
+                    printer.source_state(name, SourceState::Failed);
+                    tracing::error!(source = name, "source failed: {e:#}");
+                }
+                Ok(()) => printer.source_state(name, SourceState::Stopped),
             }
         }));
     }
@@ -404,6 +423,9 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
         }
         // Remaining sender clones are now dropped; the printer drains and returns.
         let _ = printer_handle.await;
+        if let Some(handle) = tick_handle {
+            let _ = handle.await;
+        }
     };
     if tokio::time::timeout(Duration::from_secs(5), shutdown)
         .await
@@ -411,6 +433,7 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
     {
         tracing::warn!("shutdown timed out; exiting anyway");
     }
+    printer.finish();
 
     Ok(())
 }
