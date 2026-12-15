@@ -7,12 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.8.1]
+
 ### Security
 
 - **Dependencies updated**: `cargo audit` reported 44 advisories (rustls,
   kube-client, serde_json, url, zip, wasmtime and RustCrypto through yara-x,
-  SQLite); a lockfile refresh and `rusqlite` 0.44 (`rpm` feature) clear them
-  all.
+  SQLite); a lockfile refresh, `rusqlite` 0.44 (`rpm` feature) and `zip` 9
+  clear them all.
 
 ### Changed
 
@@ -23,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1.95+ (1.98+ with the `ebpf` feature). The probe registers its ring
   buffer with `AsyncFd::register` (tokio deprecated `AsyncFd::new`), and the
   release workflow finds the embedded BPF object in cargo's new build-dir
-  layout.
+  layout. The eBPF programs added in v1.8.0 (accept, DNS / UDP egress) are
+  ported to the new API.
 
 ### Fixed
 
