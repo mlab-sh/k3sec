@@ -34,6 +34,6 @@ fn init_tracing() {
     fmt()
         .with_env_filter(filter)
         .with_target(false)
-        .with_writer(std::io::stderr)
+        .with_writer(k3sec_core::tui::StderrLine::make)
         .init();
 }

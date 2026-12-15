@@ -5,6 +5,7 @@ use std::fmt::Write;
 use owo_colors::OwoColorize;
 use serde_json::json;
 
+use k3sec_core::tui::{self, Tone};
 use k3sec_core::NodeVersions;
 
 use crate::model::{ImageInventory, PackageKind, Reachability};
@@ -194,6 +195,9 @@ pub fn vulns_pretty(
     filter: &Filter,
     color: bool,
 ) -> String {
+    if color && std::env::var_os("K3SEC_CLASSIC").is_none() {
+        return vulns_rich(node, results, filter, tui::term_width());
+    }
     let (total, loaded, kev) = totals(results, filter);
     let mut out = format!(
         "{} vulns, {} loaded ({} KEV loaded) across {} images\n",
@@ -252,6 +256,342 @@ pub fn vulns_pretty(
         }
         out.push('\n');
     }
+    out
+}
+
+/// `docker.io/library/nginx:1.25.3` → `nginx:1.25.3` (pretty output only).
+fn short_image(image: &str) -> &str {
+    image
+        .strip_prefix("docker.io/library/")
+        .or_else(|| image.strip_prefix("docker.io/"))
+        .unwrap_or(image)
+}
+
+fn sev_pill(s: VulnSeverity) -> String {
+    match s {
+        VulnSeverity::Critical => tui::pill("CRIT", Tone::Crit),
+        VulnSeverity::High => tui::pill("HIGH", Tone::Bad),
+        VulnSeverity::Medium => tui::pill("MED ", Tone::Warn),
+        VulnSeverity::Low => tui::pill("LOW ", Tone::Dim),
+        VulnSeverity::Unknown => tui::pill("UNKN", Tone::Dim),
+    }
+}
+
+/// A `cells`-wide bar split by severity: crit █, high ▓, med ▒, low/unknown ░.
+fn severity_bar(counts: &[usize; 5], cells: usize) -> String {
+    let total: usize = counts.iter().sum();
+    if total == 0 {
+        return "░".repeat(cells).dimmed().to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    // Critical first; every non-zero class gets at least one cell.
+    for (i, (glyph, tone)) in [
+        ("█", Tone::Crit),
+        ("▓", Tone::Bad),
+        ("▒", Tone::Warn),
+        ("░", Tone::Dim),
+        ("░", Tone::Dim),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let n = counts[4 - i];
+        if n == 0 {
+            continue;
+        }
+        let mut c = ((n as f64 / total as f64) * cells as f64).round().max(1.0) as usize;
+        c = c.min(cells.saturating_sub(used));
+        used += c;
+        out.push_str(&tui::fg(&glyph.repeat(c), *tone));
+    }
+    if used < cells {
+        out.push_str(&"·".repeat(cells - used).dimmed().to_string());
+    }
+    out
+}
+
+fn sev_slot(s: VulnSeverity) -> usize {
+    match s {
+        VulnSeverity::Unknown => 0,
+        VulnSeverity::Low => 1,
+        VulnSeverity::Medium => 2,
+        VulnSeverity::High => 3,
+        VulnSeverity::Critical => 4,
+    }
+}
+
+/// The TTY report: headline numbers, a severity bar, a per-image chart, then
+/// one ruled section per image with pill-styled, aligned findings.
+pub fn vulns_rich(
+    node: Option<&NodeVersions>,
+    results: &[(&ImageInventory, &ImageVulns)],
+    filter: &Filter,
+    w: usize,
+) -> String {
+    let (total, loaded, kev) = totals(results, filter);
+    let mut out = String::new();
+
+    let head = match node {
+        Some(n) => format!(
+            " {} {} {}  {}",
+            "k3sec vulns".bold(),
+            "·".dimmed(),
+            n.node.bold(),
+            format!(
+                "{} · {} · kernel {}",
+                n.kubelet, n.container_runtime, n.kernel
+            )
+            .dimmed()
+        ),
+        None => format!(" {}", "k3sec vulns".bold()),
+    };
+    let _ = writeln!(out, "{head}\n");
+    // Summary goes LAST: after a long list it is what is left on screen.
+    let mut summary = String::new();
+    let n_images = results.len();
+    let _ = writeln!(
+        summary,
+        "   {} {}    {} {}    {} {}    {} {}\n",
+        total.to_string().bold(),
+        "vulns".dimmed(),
+        loaded.to_string().red().bold(),
+        "loaded".dimmed(),
+        if kev > 0 {
+            kev.to_string().on_red().white().bold().to_string()
+        } else {
+            "0".green().to_string()
+        },
+        "KEV loaded".dimmed(),
+        n_images.to_string().bold(),
+        "images".dimmed(),
+    );
+
+    // Loaded findings by severity, as one stacked bar.
+    let mut by_sev = [0usize; 5];
+    for (_, v) in results {
+        for f in kept(v, filter).filter(|f| f.reachability == Reachability::Loaded) {
+            by_sev[sev_slot(f.severity)] += 1;
+        }
+    }
+    let bar_w = (w / 3).clamp(16, 40);
+    let legend: Vec<String> = [
+        (4, "crit", Tone::Crit),
+        (3, "high", Tone::Bad),
+        (2, "med", Tone::Warn),
+        (1, "low", Tone::Dim),
+    ]
+    .iter()
+    .filter(|(i, _, _)| by_sev[*i] > 0)
+    .map(|(i, l, t)| tui::fg(&format!("{l} {}", by_sev[*i]), *t))
+    .collect();
+    let _ = writeln!(
+        summary,
+        "   {}  {}  {}\n",
+        "loaded by severity".dimmed(),
+        severity_bar(&by_sev, bar_w),
+        legend.join(&" · ".dimmed().to_string())
+    );
+
+    // Per-image chart, most loaded first.
+    let mut rows: Vec<(&ImageInventory, usize, usize, usize)> = results
+        .iter()
+        .map(|(inv, v)| {
+            let shown: Vec<&Finding> = kept(v, filter).collect();
+            let l = shown
+                .iter()
+                .filter(|f| f.reachability == Reachability::Loaded)
+                .count();
+            let k = shown
+                .iter()
+                .filter(|f| f.reachability == Reachability::Loaded && f.is_kev())
+                .count();
+            (*inv, l, shown.len(), k)
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
+    let name_w = rows
+        .iter()
+        .map(|r| tui::width(short_image(&r.0.image)))
+        .max()
+        .unwrap_or(10)
+        .clamp(10, (w / 3).max(10));
+    let max_loaded = rows.iter().map(|r| r.1).max().unwrap_or(0);
+    let chart_w = w.saturating_sub(name_w + 40).clamp(8, 30);
+    let tot_w = rows
+        .iter()
+        .map(|r| r.2.to_string().len())
+        .max()
+        .unwrap_or(1);
+    let lw = rows
+        .iter()
+        .map(|r| r.1.to_string().len())
+        .max()
+        .unwrap_or(1);
+    for (inv, l, t, k) in &rows {
+        let name = tui::pad(
+            &tui::ellipsize_middle(short_image(&inv.image), name_w),
+            name_w,
+        );
+        let bar = tui::pad(&tui::hbar(*l, max_loaded, chart_w), chart_w);
+        let tail = if *k > 0 {
+            format!("  {}", tui::pill(&format!("{k} KEV"), Tone::Crit))
+        } else if *l == 0 {
+            format!("  {}", "✓ nothing loaded".green())
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            summary,
+            "   {name}  {}  {} {} {}{tail}",
+            bar.red(),
+            format!("{l:>lw$}").bold(),
+            "/".dimmed(),
+            format!("{t:>tot_w$}").dimmed(),
+        );
+    }
+    summary.push('\n');
+
+    // One section per image.
+    for (inv, v) in results {
+        let shown: Vec<&Finding> = kept(v, filter).collect();
+        let n_loaded = shown
+            .iter()
+            .filter(|f| f.reachability == Reachability::Loaded)
+            .count();
+        let name = short_image(&inv.image);
+        let digest = inv
+            .digest
+            .as_deref()
+            .map(|d| d.chars().take(19).collect::<String>());
+        let os = inv.os.as_ref().map(|o| {
+            if o.pretty_name.is_empty() {
+                o.id.clone()
+            } else {
+                o.pretty_name.clone()
+            }
+        });
+        let meta: Vec<String> = digest.into_iter().chain(os).collect();
+        let meta = meta.join(" · ");
+        // "── name ─…─ meta ──" must fit in w - 1 cells.
+        let fill = w
+            .saturating_sub(tui::width(name) + tui::width(&meta) + 9)
+            .clamp(3, 120);
+        let _ = writeln!(
+            out,
+            "{} {} {} {} {}",
+            "──".dimmed(),
+            name.bold(),
+            "─".repeat(fill).dimmed(),
+            meta.dimmed(),
+            "──".dimmed()
+        );
+        if !inv.containers.is_empty() {
+            let _ = writeln!(out, "   {}  {}", "pods".dimmed(), pods(inv));
+        }
+        let _ = writeln!(
+            out,
+            "   {} {} {} {}{}",
+            shown.len().to_string().bold(),
+            "vulns ·".dimmed(),
+            if n_loaded > 0 {
+                n_loaded.to_string().red().bold().to_string()
+            } else {
+                "0".green().to_string()
+            },
+            "loaded".dimmed(),
+            if v.cached {
+                " · cached".dimmed().to_string()
+            } else {
+                String::new()
+            }
+        );
+        if !shown.is_empty() {
+            out.push('\n');
+        }
+        let id_w = shown.iter().map(|f| f.id.len()).max().unwrap_or(0).min(20);
+        let pkg_w = shown
+            .iter()
+            .map(|f| tui::width(&f.package))
+            .max()
+            .unwrap_or(0)
+            .min(24);
+        let ver_w = shown
+            .iter()
+            .map(|f| tui::width(&f.version))
+            .max()
+            .unwrap_or(0)
+            .min(26);
+        for f in &shown {
+            let loaded = f.reachability == Reachability::Loaded;
+            let reach = match f.reachability {
+                Reachability::Loaded => format!("{} {}", "●".red(), "LOADED ".red().bold()),
+                Reachability::Dormant => "○ dormant".dimmed().to_string(),
+                Reachability::Unknown => "? unknown".dimmed().to_string(),
+            };
+            let kev = match f.kev {
+                Some(true) => tui::pill("KEV", Tone::Crit),
+                Some(false) => "     ".to_string(),
+                None => " ?   ".dimmed().to_string(),
+            };
+            let cvss = f
+                .cvss
+                .map(|c| format!("{c:>4.1}"))
+                .unwrap_or_else(|| "   -".into());
+            let id = tui::pad(&f.id, id_w);
+            let pkg = tui::pad(&tui::ellipsize_middle(&f.package, pkg_w), pkg_w);
+            let ver = tui::pad(&tui::ellipsize_middle(&f.version, ver_w), ver_w);
+            let fixed = f
+                .fixed
+                .as_deref()
+                .map(|v| format!("  {} {}", "→".green(), v.green()))
+                .unwrap_or_default();
+            let body = format!("{id}  {pkg}  {ver}");
+            let body = if loaded {
+                format!("{}{fixed}", body.bold())
+            } else {
+                format!("{}{}", body.dimmed(), fixed.dimmed())
+            };
+            let _ = writeln!(
+                out,
+                "   {reach}  {kev} {} {}  {body}",
+                sev_pill(f.severity),
+                if loaded {
+                    cvss.bold().to_string()
+                } else {
+                    cvss.dimmed().to_string()
+                },
+            );
+        }
+        let warn = |out: &mut String, msg: String| {
+            let _ = writeln!(out, "   {} {}", "⚠".yellow(), msg.yellow());
+        };
+        if let Some(e) = &v.error {
+            warn(&mut out, format!("vulnerability matching unavailable: {e}"));
+        }
+        if v.unscanned > 0 {
+            warn(
+                &mut out,
+                format!(
+                    "{} packages not scanned by the API this run (not clean)",
+                    v.unscanned
+                ),
+            );
+        }
+        for w in &inv.warnings {
+            warn(&mut out, w.clone());
+        }
+        out.push('\n');
+    }
+    let rule = w.saturating_sub(14).min(120);
+    let _ = writeln!(
+        out,
+        "{} {} {}\n",
+        "──".dimmed(),
+        "summary".bold(),
+        "─".repeat(rule).dimmed()
+    );
+    out.push_str(&summary);
     out
 }
 
@@ -343,6 +683,13 @@ mod tests {
         assert!(out.contains("LOADED   KEV  HIGH  7.5  CVE-1"), "{out}");
         assert!(out.contains("→ 3.0.15"));
         assert!(out.contains("2 packages not scanned"));
+
+        let rich = vulns_rich(None, &[(&inv, &v)], &Filter::default(), 100);
+        assert!(
+            rich.contains("nginx:1.27") && rich.contains("CVE-1"),
+            "{rich}"
+        );
+        assert!(rich.contains("not scanned"));
 
         let only = Filter {
             only_loaded: true,

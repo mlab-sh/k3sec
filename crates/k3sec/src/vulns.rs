@@ -135,11 +135,20 @@ pub async fn vulns(
 ) -> Result<()> {
     let client = args.mlab.client()?;
     let vex = args.vex.as_deref().map(Vex::load).transpose()?;
+    let progress = Progress::start(
+        args.scope.output == OutputFormat::Pretty,
+        "inventorying running containers (packages, loaded files)…",
+    );
     let (node, mut images) = collect(kubeconfig, engine.as_ref(), &args.scope).await?;
     if let Some(n) = &node {
         images.push(node_inventory(n, args.scope.match_kernel));
     }
+    progress.set(&format!(
+        "matching {} images against vuln.mlab.sh…",
+        images.len()
+    ));
     let mut vulns = match_images(&client, &args.mlab.cache(), &images).await;
+    progress.done().await;
     for (inv, v) in images.iter_mut().zip(vulns.iter_mut()) {
         match &vex {
             Some(vex) => {
@@ -239,7 +248,54 @@ async fn cluster_containers(
 }
 
 fn color() -> bool {
-    std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+    k3sec_core::tui::rich_stdout()
+}
+
+/// A one-line spinner on stderr while `vulns` works (stderr TTY only), so a
+/// report redirected to a file stays clean. Cleared before the report prints.
+struct Progress {
+    msg: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Progress {
+    fn start(on: bool, msg: &str) -> Self {
+        let msg = std::sync::Arc::new(std::sync::Mutex::new(Some(msg.to_string())));
+        let shared = msg.clone();
+        let task = (on
+            && std::io::stderr().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none())
+        .then(|| {
+            tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let mut every = tokio::time::interval(Duration::from_millis(80));
+                for frame in 0usize.. {
+                    every.tick().await;
+                    let Some(m) = shared.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+                        break;
+                    };
+                    let spin = k3sec_core::tui::SPINNER[frame % 10];
+                    eprint!(
+                        "\r\x1b[2K \x1b[32m{spin}\x1b[0m {m} \x1b[2m{:.1}s\x1b[0m",
+                        started.elapsed().as_secs_f32()
+                    );
+                }
+                eprint!("\r\x1b[2K");
+            })
+        });
+        Self { msg, task }
+    }
+
+    fn set(&self, msg: &str) {
+        *self.msg.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg.to_string());
+    }
+
+    async fn done(mut self) {
+        *self.msg.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(t) = self.task.take() {
+            let _ = t.await;
+        }
+    }
 }
 
 fn print(s: &str) -> Result<()> {

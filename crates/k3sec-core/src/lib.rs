@@ -14,6 +14,7 @@ pub mod output;
 pub mod resolver;
 pub mod scan;
 pub mod source;
+pub mod tui;
 pub mod workload;
 
 pub use cgroup::{container_id_from_cgroup, container_id_of_pid};
