@@ -81,7 +81,13 @@ mod tests {
         assert_eq!(h.cache.len(), 1);
         assert_eq!(h.of_path(p.to_str().unwrap()).unwrap(), digest);
         assert_eq!(h.of_pid(u32::MAX), None, "no such process");
-        // A running process: its binary, through /proc/<pid>/exe.
+    }
+
+    /// A running process: its binary, through /proc/<pid>/exe (Linux only).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hashes_a_running_process() {
+        let mut h = ExecHasher::default();
         let mut child = std::process::Command::new("sleep")
             .arg("5")
             .spawn()

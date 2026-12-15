@@ -24,7 +24,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 # rpmdb.sqlite reader; bundles SQLite (C build), hence opt-in.
-rusqlite = { version = "0.37", features = ["bundled"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 
 [features]
 # Inventory RPM-based images (Rocky, Alma, RHEL/UBI) via rpmdb.sqlite.

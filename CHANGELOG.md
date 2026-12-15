@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Dependencies updated**: `cargo audit` reported 44 advisories (rustls,
+  kube-client, serde_json, url, zip, wasmtime and RustCrypto through yara-x,
+  SQLite); a lockfile refresh and `rusqlite` 0.44 (`rpm` feature) clear them
+  all.
+
 ### Fixed
 
 - **Missing RBAC no longer fails silently** (#2). `watch`, `inventory` and

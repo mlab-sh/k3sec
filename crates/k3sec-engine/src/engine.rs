@@ -356,6 +356,8 @@ mod tests {
         }
     }
 
+    // Reads /proc/<pid>/root (Linux only).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_gone_process_is_read_through_a_live_one_of_its_container() {
         // This test process stands for the container's live process.
