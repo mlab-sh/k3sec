@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SQLite); a lockfile refresh and `rusqlite` 0.44 (`rpm` feature) clear them
   all.
 
+### Changed
+
+- **Major dependency upgrades**: `kube` 5.3 with `k8s-openapi` 0.29
+  (Kubernetes 1.37 API), `reqwest` 0.13 (rustls on ring, like kube, not
+  reqwest's new aws-lc-rs default), `sha2` 0.11, and the eBPF stack `aya`
+  0.16, `aya-ebpf` 0.3, `aya-build` 0.2. Building from source now needs Rust
+  1.95+ (1.98+ with the `ebpf` feature). The probe registers its ring
+  buffer with `AsyncFd::register` (tokio deprecated `AsyncFd::new`), and the
+  release workflow finds the embedded BPF object in cargo's new build-dir
+  layout.
+
 ### Fixed
 
 - **Missing RBAC no longer fails silently** (#2). `watch`, `inventory` and

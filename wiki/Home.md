@@ -80,7 +80,7 @@ see [Known limits](Known-Limits) for nodes running inside containers.
 
 ## Install
 
-From source (stable Rust, 1.85+):
+From source (stable Rust, 1.95+):
 
 ```bash
 git clone https://github.com/mlab-sh/k3sec

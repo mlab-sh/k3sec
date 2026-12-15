@@ -117,7 +117,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-**From source** (stable Rust 1.85+):
+**From source** (stable Rust 1.95+):
 
 ```bash
 cargo build --release                   # binary at ./target/release/k3sec

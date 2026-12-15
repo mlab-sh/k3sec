@@ -18,7 +18,7 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 # eBPF userspace loader deps, only pulled in with the `ebpf` feature (Linux).
-aya = { version = "0.13", optional = true }
+aya = { version = "0.16", optional = true }
 k3sec-probe-common = { path = "../k3sec-probe-common", optional = true }
 chrono = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -26,7 +26,7 @@ serde_json = { workspace = true, optional = true }
 # aya-build compiles the kernel crate from build.rs. Gated to Linux so a macOS
 # host build never needs it; only actually runs the eBPF build under `ebpf`.
 [target.'cfg(target_os = "linux")'.build-dependencies]
-aya-build = "0.1"
+aya-build = "0.2"
 
 [features]
 # Enables the real aya-based eBPF probe (Linux only). Without it, the probe

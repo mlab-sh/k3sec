@@ -100,7 +100,9 @@ jobs:
       # ELF, and its bytes must be inside the k3sec binary.
       - name: Check the embedded BPF object
         run: |
-          OBJ=$(ls target/${{ matrix.target }}/release/build/k3sec-probe-*/out/k3sec-bpf | head -1)
+          # find: cargo's build-dir layout moved to build/<pkg>/<hash>/out.
+          OBJ=$(find target/${{ matrix.target }}/release/build -path '*k3sec-probe*/out/k3sec-bpf' | head -1)
+          test -n "$OBJ"
           file "$OBJ" | tee /dev/stderr | grep -q 'eBPF'
           python3 - "$OBJ" "target/${{ matrix.target }}/release/k3sec" <<'PY'
           import sys

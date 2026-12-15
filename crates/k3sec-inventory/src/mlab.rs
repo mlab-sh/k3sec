@@ -54,6 +54,12 @@ impl MlabClient {
         if !(base.starts_with("https://") || base.starts_with("http://")) {
             bail!("invalid --mlab-url `{base}`: expected http(s)://host");
         }
+        // ring, like kube here. Err if a provider is already installed: that
+        // one is used, fine.
+        // ponytail: ring has no post-quantum kx (deprecated in rustls 0.23.48);
+        // move kube and reqwest to aws-lc-rs together when that matters.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .user_agent(concat!("k3sec/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))

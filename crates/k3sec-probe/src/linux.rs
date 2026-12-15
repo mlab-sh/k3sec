@@ -73,7 +73,11 @@ pub async fn run(
 
     let stats = Arc::new(DropStats::default());
     let not_pods = Arc::new(NotPods::new(Duration::from_secs(60)));
-    let mut async_fd = AsyncFd::new(ring).context("failed to register ring buffer for polling")?;
+    // SAFETY: `RingBuf` owns the map fd for its whole life, and its
+    // `as_raw_fd()` always returns that same fd.
+    let mut async_fd = unsafe { AsyncFd::register(ring) }
+        .map_err(|e| e.into_parts().1)
+        .context("failed to register ring buffer for polling")?;
 
     loop {
         tokio::select! {
