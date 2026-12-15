@@ -104,9 +104,14 @@ fn try_execve(ctx: &TracePointContext) -> Result<(), i64> {
     // every field is initialized before `submit`.
     unsafe {
         fill_common(e, kind::EXEC);
-        // `__data_loc char[] filename` at offset 8: the string's offset in the
-        // record (low 16 bits), its length (high 16).
-        if let Ok(loc) = ctx.read_at::<u32>(8) {
+        // `__data_loc char[] filename`: the string's offset in the record
+        // (low 16 bits), its length (high 16). At 8 upstream, 12 on RHEL 9
+        // (one more common field): userspace reads it from the format.
+        let at = match FLAGS.get(flag::EXEC_FILENAME_AT).copied() {
+            Some(at) if at != 0 => at as usize,
+            _ => 8,
+        };
+        if let Ok(loc) = ctx.read_at::<u32>(at) {
             let src = (ctx.as_ptr() as *const u8).add((loc & 0xffff) as usize);
             let _ = bpf_probe_read_kernel_str_bytes(src, &mut (*e).filename);
         }
@@ -475,7 +480,7 @@ fn try_egress(ctx: &SkBuffContext) -> Result<(), i64> {
     let e = entry.as_mut_ptr();
     // SAFETY: as in `try_execve`.
     unsafe {
-        fill_common(e, if dns { kind::DNS } else { kind::UDP });
+        fill_blank(e, if dns { kind::DNS } else { kind::UDP });
         (*e).cgroup_id = cgroup;
         (*e).daddr = daddr;
         (*e).dport = dport;
@@ -551,20 +556,33 @@ fn try_connect(ctx: &ProbeContext, family: u16) -> Result<(), i64> {
 ///
 /// SAFETY: `e` must point at a valid, writable `Event` slot.
 unsafe fn fill_common(e: *mut Event, kind: u32) {
-    (*e).kind = kind;
+    fill_blank(e, kind);
     (*e).pid = (bpf_get_current_pid_tgid() >> 32) as u32;
     (*e).uid = bpf_get_current_uid_gid() as u32;
     (*e).cgroup_id = bpf_get_current_cgroup_id();
+    if let Ok(comm) = bpf_get_current_comm() {
+        (*e).comm = comm;
+    }
+}
+
+/// Every field zeroed but `kind`, with no helper: `cgroup_skb` stops here.
+/// Which "current task" helpers it may call depends on the kernel (RHEL 9's
+/// 5.14 refuses `get_current_uid_gid`, Ubuntu's 6.8 `get_current_pid_tgid`):
+/// `program of this type cannot use helper`. Its pod comes from the packet's
+/// cgroup.
+#[inline(always)]
+unsafe fn fill_blank(e: *mut Event, kind: u32) {
+    (*e).kind = kind;
+    (*e).pid = 0;
+    (*e).uid = 0;
+    (*e).cgroup_id = 0;
     (*e)._pad = 0;
     (*e).daddr = [0u8; 16];
     (*e).dport = 0;
     (*e).af = 0;
     (*e)._pad2 = 0;
     (*e).aux = [0u8; AUX_LEN];
-    match bpf_get_current_comm() {
-        Ok(comm) => (*e).comm = comm,
-        Err(_) => (*e).comm = [0u8; 16],
-    }
+    (*e).comm = [0u8; 16];
     core::ptr::write_bytes((*e).filename.as_mut_ptr(), 0, FILENAME_LEN);
 }
 

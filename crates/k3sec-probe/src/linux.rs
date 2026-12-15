@@ -162,6 +162,13 @@ pub async fn run(
 /// Load and attach only the programs whose kind is enabled by `--kind`.
 fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
     if config.kinds.allows(ProbeKind::Exec) {
+        if let Some(at) = exec_filename_at() {
+            let mut flags: Array<_, u32> = Array::try_from(
+                ebpf.map_mut("FLAGS")
+                    .ok_or_else(|| anyhow!("FLAGS map missing"))?,
+            )?;
+            flags.set(flag::EXEC_FILENAME_AT, &at, 0)?;
+        }
         if let Err(e) = attach_tracepoint(ebpf, "k3sec_execve", "sched", "sched_process_exec") {
             // No tracefs (Talos in Docker): the raw tracepoint needs none.
             attach_raw_tracepoint(ebpf, "k3sec_execve_raw", "sched_process_exec")
@@ -227,6 +234,29 @@ fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
         attach_kprobe(ebpf, "k3sec_tcp_v6_connect", "tcp_v6_connect")?;
     }
     Ok(())
+}
+
+/// Where `sched_process_exec` keeps its `filename`: 8 upstream, 12 on RHEL 9
+/// (RHCOS, OpenShift), whose records have one more common field.
+fn exec_filename_at() -> Option<u32> {
+    ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"]
+        .iter()
+        .find_map(|t| {
+            std::fs::read_to_string(format!("{t}/events/sched/sched_process_exec/format")).ok()
+        })
+        .and_then(|f| data_loc_offset(&f, "filename"))
+}
+
+/// The offset of a tracepoint format's `__data_loc` field `name`.
+fn data_loc_offset(format: &str, name: &str) -> Option<u32> {
+    let decl = format!(" {name};");
+    let line = format
+        .lines()
+        .find(|l| l.contains("__data_loc") && l.contains(&decl))?;
+    line.split(';')
+        .find_map(|f| f.trim().strip_prefix("offset:"))?
+        .parse()
+        .ok()
 }
 
 fn attach_tracepoint(ebpf: &mut Ebpf, prog: &str, category: &str, name: &str) -> Result<()> {
@@ -328,7 +358,14 @@ fn classify(
     if !config.kinds.allows(probe_kind) {
         return None;
     }
-    if probe_kind == ProbeKind::SecretRead && !is_credential(&cstr(&ev.filename[..FILENAME_LEN])) {
+    if probe_kind == ProbeKind::SecretRead
+        && (!is_credential(&cstr(&ev.filename[..FILENAME_LEN]))
+            // The runtime mounting the token at container start.
+            || is_runtime_init(&cstr(&ev.comm[..COMM_LEN])))
+    {
+        return None;
+    }
+    if probe_kind == ProbeKind::FileWrite && is_runtime_cgroup_setup(ev) {
         return None;
     }
     if probe_kind == ProbeKind::Connect && dest_ip(ev).is_some_and(is_local_destination) {
@@ -418,6 +455,12 @@ fn build_event(
     }
 
     let comm = cstr(&ev.comm[..COMM_LEN]);
+    // DNS / UDP (cgroup_skb): no task helper, so no process, only the pod.
+    let by = if comm.is_empty() {
+        String::new()
+    } else {
+        format!(" ({comm})")
+    };
 
     // Fire off a scan request (best-effort, non-blocking) for scannable kinds.
     if let Some(scan_tx) = scan_tx {
@@ -530,13 +573,13 @@ fn build_event(
             (
                 "dns",
                 Severity::Info,
-                format!("dns {name} via {} ({comm})", format_dest(ev)),
+                format!("dns {name} via {}{by}", format_dest(ev)),
             )
         }
         ProbeKind::Udp => (
             "udp",
             Severity::Info,
-            format!("udp to {} ({comm})", format_dest(ev)),
+            format!("udp to {}{by}", format_dest(ev)),
         ),
     };
 
@@ -549,10 +592,14 @@ fn build_event(
         .kind(kind_str)
         .severity(severity)
         .message(message)
-        .meta("pid", ev.pid.to_string())
-        .meta("uid", ev.uid.to_string())
-        .meta("comm", comm)
         .meta("container_id", short_id(container_id));
+    // DNS / UDP carry no process (pid 0): only their pod.
+    if ev.pid != 0 {
+        builder = builder
+            .meta("pid", ev.pid.to_string())
+            .meta("uid", ev.uid.to_string())
+            .meta("comm", comm);
+    }
     if facts.drift {
         builder = builder.meta("drift", "true");
     }
@@ -672,7 +719,7 @@ fn local_pid(ev: &Event, container_id: &str) -> Option<u32> {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata("/proc/self/ns/pid").is_ok_and(|m| m.ino() != INIT_PID_NS)
     });
-    if !nested || container_id_of_pid(ev.pid).as_deref() == Some(container_id) {
+    if !nested || ev.pid == 0 || container_id_of_pid(ev.pid).as_deref() == Some(container_id) {
         return None;
     }
     let comm = cstr(&ev.comm[..COMM_LEN]);
@@ -791,6 +838,24 @@ fn effective_uid(status: &str) -> Option<u32> {
         .ok()
 }
 
+/// The OCI runtime's init setting the new container's cgroups up from inside
+/// it: runc (`runc:[2:INIT]`) or crun, re-executed from a memfd, whose comm
+/// is that fd's number (`3`; OpenShift's default runtime). A `release_agent`
+/// stays an escape whoever writes it.
+fn is_runtime_cgroup_setup(ev: &Event) -> bool {
+    is_runtime_init(&cstr(&ev.comm[..COMM_LEN]))
+        && cstr(&ev.filename[..FILENAME_LEN]).starts_with("/sys/fs/cgroup/")
+        && escape_technique(ev).is_none()
+}
+
+/// The OCI runtime starting a container: runc (`runc`, `runc:[2:INIT]`) or
+/// crun, re-executed from a memfd, whose comm is that fd's number (`3`).
+fn is_runtime_init(comm: &str) -> bool {
+    comm.starts_with("runc")
+        || comm.starts_with("crun")
+        || (!comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What makes `ev` a container-escape primitive, if it is one.
 fn escape_technique(ev: &Event) -> Option<String> {
     let path = cstr(&ev.filename[..FILENAME_LEN]);
@@ -820,8 +885,8 @@ fn escape_technique(ev: &Event) -> Option<String> {
         .any(|s| path.ends_with(s))
         .then(|| format!("connect to the container runtime's socket {path}")),
         kind::MOUNT => {
-            // runc sets the container's own mounts up before the process starts.
-            if comm.starts_with("runc") || comm.starts_with("containerd") || comm == "k3s" {
+            // The runtime sets the container's own mounts up before the process starts.
+            if is_runtime_init(&comm) || comm.starts_with("containerd") || comm == "k3s" {
                 return None;
             }
             let fstype = cstr(&ev.aux);
@@ -1161,6 +1226,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exec_filename_offset_per_kernel() {
+        let upstream = "\tfield:int common_pid;\toffset:4;\tsize:4;\tsigned:1;\n\
+            \tfield:__data_loc char[] filename;\toffset:8;\tsize:4;\tsigned:0;\n";
+        let rhel9 =
+            "\tfield:unsigned char common_preempt_lazy_count;\toffset:8;\tsize:1;\tsigned:0;\n\n\
+            \tfield:__data_loc char[] filename;\toffset:12;\tsize:4;\tsigned:1;\n\
+            \tfield:pid_t pid;\toffset:16;\tsize:4;\tsigned:1;\n";
+        assert_eq!(data_loc_offset(upstream, "filename"), Some(8));
+        assert_eq!(data_loc_offset(rhel9, "filename"), Some(12));
+        assert_eq!(data_loc_offset(rhel9, "pid"), None);
+    }
+
+    #[test]
     fn raw_exec_records_get_their_path_from_proc() {
         let mut ev = Event::zeroed();
         ev.kind = kind::EXEC;
@@ -1276,6 +1354,18 @@ mod tests {
         assert!(t(kind::MOUNT, "", "mount", "ext4").is_some());
         assert!(t(kind::MOUNT, "", "mount", "cgroup2").is_some());
         assert!(t(kind::MOUNT, "", "runc:[2:INIT]", "cgroup2").is_none());
+        assert!(t(kind::MOUNT, "", "3", "cgroup2").is_none()); // crun
+        assert!(
+            is_runtime_init("runc:[2:INIT]") && is_runtime_init("3") && is_runtime_init("crun")
+        );
+        assert!(!is_runtime_init("sh") && !is_runtime_init("") && !is_runtime_init("x3"));
+        let setup = |p, c| is_runtime_cgroup_setup(&ev(kind::FILE_WRITE, p, c, ""));
+        let procs = "/sys/fs/cgroup/kubepods.slice/crio-ab.scope/container/cgroup.procs";
+        assert!(setup(procs, "3")); // crun
+        assert!(setup(procs, "runc:[2:INIT]"));
+        assert!(!setup(procs, "sh"));
+        assert!(!setup("/sys/fs/cgroup/rdma/release_agent", "3"));
+        assert!(!setup("/etc/passwd", "3"));
         assert!(t(kind::MOUNT, "", "mount", "tmpfs").is_none());
     }
 

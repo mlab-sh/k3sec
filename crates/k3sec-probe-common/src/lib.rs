@@ -39,6 +39,8 @@ pub mod kind {
 pub mod flag {
     /// Report every UDP datagram, not only DNS (`--kind udp`).
     pub const UDP: u32 = 0;
+    /// Offset of `sched_process_exec`'s `filename` field (0: the upstream 8).
+    pub const EXEC_FILENAME_AT: u32 = 1;
 }
 
 /// Address family values (as in `<sys/socket.h>`), for `Event::af`.

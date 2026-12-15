@@ -13,7 +13,9 @@ pub fn check_root_access() -> Result<()> {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => bail!(
             "inventory needs root to read containers' filesystems (/proc/<pid>/root): \
-             re-run with sudo, or as a privileged DaemonSet with hostPID"
+             re-run with sudo, or as a DaemonSet with hostPID and SYS_PTRACE; in a pod, \
+             an AppArmor profile may deny it (`appArmorProfile: Unconfined`, see \
+             deploy/kubernetes/k3sec.yaml)"
         ),
         Err(e) => {
             bail!("cannot access /proc/1/root ({e}): is /proc mounted with the host PID namespace?")

@@ -123,11 +123,12 @@ fn str_at<'a>(v: &'a Value, pointer: &str) -> &'a str {
 }
 
 /// The control plane's own components (`system:kube-controller-manager`,
-/// `system:k3s-supervisor`, `system:node:<name>`…) and kube-system's service
-/// accounts. Not `system:admin`: k3s's admin kubeconfig, a human.
+/// `system:k3s-supervisor`, `system:node:<name>`…) and the service accounts
+/// of kube-system and `openshift-*` (OpenShift's controllers). Not `system:admin`: k3s's admin kubeconfig, a human.
 fn is_control_plane(user: &str) -> bool {
     match user.strip_prefix("system:serviceaccount:") {
-        Some(sa) => sa.starts_with("kube-system:"),
+        // openshift-*: OpenShift's own controllers (names it reserves).
+        Some(sa) => sa.starts_with("kube-system:") || sa.starts_with("openshift-"),
         None => user.starts_with("system:") && !matches!(user, "system:admin" | "system:anonymous"),
     }
 }
@@ -186,9 +187,15 @@ fn detect(ev: &Value) -> Option<Finding> {
             if user != "system:apiserver" =>
         {
             let role = str_at(ev, "/requestObject/roleRef/name");
-            (role == "cluster-admin").then(|| Finding {
+            let what = match role {
+                "cluster-admin" => "cluster-admin granted",
+                // OpenShift: `oc adm policy add-scc-to-user privileged`.
+                "system:openshift:scc:privileged" => "the privileged SCC granted",
+                _ => return None,
+            };
+            Some(Finding {
                 severity: Severity::Critical,
-                what: "cluster-admin granted".into(),
+                what: what.into(),
                 mitre: "T1098",
             })
         }
@@ -273,6 +280,8 @@ fn pod_risks(spec: &Value) -> Vec<String> {
         "/var/run/docker.sock",
         "/run/containerd/containerd.sock",
         "/var/run/containerd/containerd.sock",
+        "/run/crio/crio.sock",
+        "/var/run/crio/crio.sock",
     ];
     for v in spec
         .get("volumes")
@@ -415,6 +424,11 @@ mod tests {
             to_sec_event(crb.clone(), None).unwrap().severity,
             Severity::Critical
         );
+        crb["requestObject"]["roleRef"]["name"] = json!("system:openshift:scc:privileged");
+        assert_eq!(
+            to_sec_event(crb.clone(), None).unwrap().severity,
+            Severity::Critical
+        );
         crb["requestObject"]["roleRef"]["name"] = json!("view");
         assert!(to_sec_event(crb, None).is_none());
     }
@@ -423,6 +437,12 @@ mod tests {
     fn control_plane_users() {
         assert!(is_control_plane("system:k3s-supervisor") && is_control_plane("system:node:n1"));
         assert!(is_control_plane("system:serviceaccount:kube-system:helm"));
+        assert!(is_control_plane(
+            "system:serviceaccount:openshift-route-controller-manager:route-controller-manager-sa"
+        ));
+        assert!(!is_control_plane(
+            "system:serviceaccount:demo:openshift-like"
+        ));
         assert!(!is_control_plane("system:admin") && !is_control_plane("system:anonymous"));
         assert!(!is_control_plane("system:serviceaccount:web:api") && !is_control_plane("alice"));
     }

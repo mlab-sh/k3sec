@@ -9,13 +9,14 @@ is done **to the cluster**. `watch --audit-log <PATH>` follows that log (like
 sudo k3sec watch --audit-log /var/log/k3s-audit.log            # k3s
 sudo k3sec watch --audit-log /var/log/kubernetes/audit/audit.log # kubeadm (your --audit-log-path)
 sudo k3sec watch --audit-log /var/log/audit/kube/kube-apiserver.log  # Talos, on by default
+sudo k3sec watch --audit-log /var/log/kube-apiserver/audit.log  # OpenShift, OKD, MicroShift
 sudo k3sec watch --audit-log ./audit.log --rollback             # an existing log, from its start
 ```
 
 | Detection | Severity | MITRE |
 |-----------|----------|-------|
 | An anonymous request on a resource went through (not `/healthz`, not a 401/403) | critical | T1078.001 |
-| A `cluster-admin` (Cluster)RoleBinding created or updated | critical | T1098 |
+| A `cluster-admin` (Cluster)RoleBinding created or updated; on OpenShift, the `privileged` SCC granted (`oc adm policy add-scc-to-user privileged`) | critical | T1098 |
 | A pod or workload (Deployment, DaemonSet, StatefulSet, ReplicaSet, Job, CronJob) with `hostPID` / `hostNetwork` / `hostIPC`, a privileged container, `SYS_ADMIN` / `SYS_PTRACE` / `SYS_MODULE` / `ALL`, or a hostPath of `/`, `/etc`, `/proc`, `/root`, `/run`, `/var/lib/kubelet` or a runtime socket | critical | T1611 |
 | `nodes/proxy`: the kubelet API through the API server | critical | T1609 |
 | `exec` / `attach` into a pod | warning | T1609 |
@@ -27,7 +28,8 @@ sudo k3sec watch --audit-log ./audit.log --rollback             # an existing lo
 | Events deleted | warning | T1070 |
 
 The control plane's own users (`system:kube-controller-manager`,
-`system:k3s-supervisor`, `system:node:*`, kube-system's service accounts) are
+`system:k3s-supervisor`, `system:node:*`, the service accounts of kube-system
+and, OpenShift's controllers, of `openshift-*` namespaces) are
 left out where they do this all day (secrets, tokens, the pods a DaemonSet
 makes: judged on the DaemonSet). `system:admin`, k3s's admin, is not. With
 `--as`, a request is judged as the impersonated user: "system:admin as
@@ -91,6 +93,23 @@ kube-apiserver-arg:
 
 At `Metadata` level only (Talos's default policy), the detections that read a
 body (cluster-admin, risky pod specs) stay silent; the others work.
+
+### OpenShift
+
+OpenShift's `Default` audit profile is metadata only. `WriteRequestBodies`
+logs the bodies of writes, which every detection here needs:
+
+```bash
+oc patch apiserver cluster --type=merge -p '{"spec":{"audit":{"profile":"WriteRequestBodies"}}}'
+```
+
+MicroShift: in `/etc/microshift/config.yaml`, then restart `microshift`:
+
+```yaml
+apiServer:
+  auditLog:
+    profile: WriteRequestBodies
+```
 
 The log is on the control-plane nodes: run this `watch` there (the DaemonSet
 reaches it at `/proc/1/root/<path>` on a control-plane node). A patch

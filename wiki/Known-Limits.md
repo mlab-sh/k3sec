@@ -47,7 +47,9 @@ What k3sec does **not** see yet, and how it shows up.
   (SLES has no feed) (Red Hat streams from the image's `CPE_NAME`; RHEL
   8/9 ask both `baseos` and `appstream`). Oracle Linux has no feed of its own
   and is matched against RHEL advisories, with a warning. Others are
-  inventoried with a warning and their OS packages not matched.
+  inventoried with a warning and their OS packages not matched. CentOS
+  Stream has no advisory feed: OKD's own images (SCOS) are inventoried, their
+  OS packages not matched (OpenShift's, on RHEL / UBI, are).
 - **Red Hat: fixed CVEs only.** The Red Hat feed holds errata (RHSA/RHBA), so
   a CVE Red Hat has not fixed yet (`not-fixed`, `wont-fix` in its VEX) is not
   reported: a patched `ubi9-minimal` shows 0 where grype lists 212 unfixed.
@@ -84,6 +86,9 @@ What k3sec does **not** see yet, and how it shows up.
   renumbers the process as the newest of its container with the same name: a
   best guess when two such processes run at once. On a real node (or VM),
   `hostPID` is the kernel's namespace and the PIDs are exact.
+- **cgroup v1 nodes** (OpenShift before 4.14 kept v1 by default): eBPF
+  events reach their pod through `/proc/<pid>/cgroup` only, and the DNS / UDP
+  program, attached to the cgroup v2 root, is off.
 - **tracefs** is mounted on the node at `/sys/kernel/tracing` by systemd and
   Talos (not by Talos in Docker, `talosctl cluster create`); the DaemonSet
   mounts it from there. Without it, exec events come from a raw tracepoint

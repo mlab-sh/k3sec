@@ -11,12 +11,17 @@
 /// kind), the outer segment is the node container and the inner one the pod's.
 ///
 /// Returns the lowercased id, or `None` if no 64-hex segment is present (host
-/// process, not in a container).
+/// process, not in a container). CRI-O's `crio-conmon-<64hex>.scope` is
+/// `None` too: conmon, the container's monitor, runs on the host's root.
 pub fn container_id_from_cgroup(cgroup: &str) -> Option<String> {
-    cgroup
-        .split(['/', '-', '.', '_', ':', '\n'])
-        .rfind(|seg| seg.len() == 64 && seg.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|seg| seg.to_ascii_lowercase())
+    let segs: Vec<&str> = cgroup.split(['/', '-', '.', '_', ':', '\n']).collect();
+    let at = segs
+        .iter()
+        .rposition(|seg| seg.len() == 64 && seg.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    if at > 0 && segs[at - 1] == "conmon" {
+        return None;
+    }
+    Some(segs[at].to_ascii_lowercase())
 }
 
 /// Read `/proc/<pid>/cgroup` and extract the container id, if any.
@@ -156,6 +161,19 @@ mod tests {
         let path =
             format!("0::/system.slice/docker-{outer}.scope/kubepods/besteffort/podx/{CID}\n");
         assert_eq!(container_id_from_cgroup(&path).as_deref(), Some(CID));
+    }
+
+    #[test]
+    fn crio_container_but_not_its_conmon() {
+        let pod = "0::/kubepods.slice/kubepods-burstable.slice/kubepods-burstable-pod0c80_1a.slice";
+        assert_eq!(
+            container_id_from_cgroup(&format!("{pod}/crio-{CID}.scope/container")).as_deref(),
+            Some(CID)
+        );
+        assert_eq!(
+            container_id_from_cgroup(&format!("{pod}/crio-conmon-{CID}.scope")),
+            None
+        );
     }
 
     #[test]

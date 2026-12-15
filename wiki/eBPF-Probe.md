@@ -9,7 +9,7 @@ came from:
 | `connect` | kprobes `tcp_v4_connect`, `tcp_v6_connect` | info | outbound TCP, except to `0.0.0.0`, `::` and loopback (health checks) |
 | `file_write` | kprobe `do_sys_openat2` (every `open`, `openat`, `openat2`, `creat` with write flags) | warning | paths under `/etc/`, `/usr/bin/`, `/root/`, `/var/run/secrets`, `/sys/fs/cgroup/`, `/proc/sys/` (in-kernel) |
 | `exit` | raw tracepoint `sched_process_exit` | info | a process (not a thread) ends; only with `--kind exit` |
-| `escape` | kprobes `do_sys_openat2` (writes), `unix_stream_connect`, `alloc_fs_context` | critical | a write to a cgroup `release_agent` / `notify_on_release`, `/proc/sys/kernel/core_pattern` or `modprobe`; a connect to the runtime's socket (`docker.sock`, `containerd.sock`, `crio.sock`…); a new mount of the cgroup hierarchy, a kernel interface (`debugfs`, `securityfs`, `bpf`) or a disk filesystem (`ext4`, `xfs`…). runc's own mounts at container start are not reported |
+| `escape` | kprobes `do_sys_openat2` (writes), `unix_stream_connect`, `alloc_fs_context` | critical | a write to a cgroup `release_agent` / `notify_on_release`, `/proc/sys/kernel/core_pattern` or `modprobe`; a connect to the runtime's socket (`docker.sock`, `containerd.sock`, `crio.sock`…); a new mount of the cgroup hierarchy, a kernel interface (`debugfs`, `securityfs`, `bpf`) or a disk filesystem (`ext4`, `xfs`…). runc's own mounts at container start, and the cgroup setup of runc's or crun's init, are not reported |
 | `privesc` | kprobe `commit_creds`, non-root callers only | critical | a non-root process whose effective uid is 0 right after (read from `/proc/<pid>/status`: the `struct cred` layout varies by kernel): a setuid-root binary, a setuid call. The old uid is in the payload |
 | `listen` | kprobe `inet_csk_listen_start` | info | a TCP socket starts listening (address and port from `struct sock_common`) |
 | `accept` | kretprobe `inet_csk_accept` | info | an inbound TCP connection, its peer and local port; only with `--kind accept` (a server accepts all day: coredns' health checks alone, one a second) |
@@ -104,7 +104,7 @@ $ k3sec watch --ebpf
 2026-10-29T14:42:54.273818Z ERROR source failed: eBPF probe unavailable: this binary was built without eBPF support. Build on Linux with `--features ebpf`, and run as root (or with CAP_BPF+CAP_PERFMON). source="ebpf"
 ```
 
-Kernel requirements: Linux 6.x with BTF, root or `CAP_BPF` + `CAP_PERFMON`.
+Kernel requirements: Linux 6.x with BTF, or RHEL 9's 5.14 (RHCOS, OpenShift: every kind tested); root or `CAP_BPF` + `CAP_PERFMON`. DNS / UDP events carry their pod, not a process (no pid, uid or comm): which task helpers a `cgroup_skb` program may call depends on the kernel, so it calls none.
 
 ## Pod enrichment
 

@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.0]
+
+### Added
+
+- **OpenShift, OKD and MicroShift support** (#3). `deploy/openshift/scc.yaml`
+  is the SecurityContextConstraints the DaemonSet needs (`hostPID`,
+  `hostPath`, its capabilities; not the `privileged` SCC), for the `k3sec`
+  service account only: the default `restricted-v2` refused the pods. Tested
+  on MicroShift 5.0 (OKD, CRI-O + crun, SELinux enforcing, kernel 5.14):
+  `inventory`, `vulns`, `watch` with every eBPF kind, the audit log.
+- **Audit log**: granting OpenShift's `privileged` SCC
+  (`system:openshift:scc:privileged`) is critical, like a `cluster-admin`
+  binding; a `hostPath` of CRI-O's socket is a risky pod spec. The wiki has
+  OpenShift's audit log path and the `WriteRequestBodies` profile the
+  detections need.
+
+### Fixed
+
+- **No inventory on AppArmor nodes** (Ubuntu, Debian, SUSE). The runtime's
+  default AppArmor profile denies the ptrace read behind another process's
+  `/proc/<pid>/root`: `inventory`, `vulns` and `watch --vulns` failed with
+  `inventory needs root`. The DaemonSet sets `appArmorProfile: Unconfined`
+  (Kubernetes 1.30+).
+- **vuln.mlab.sh unreachable without a system CA bundle** (since the
+  reqwest 0.13 upgrade, unreleased): Mozilla's roots are merged with the
+  system's again, as in 1.8.
+- **CRI-O: every image was inventoried as the host.** CRI-O's `conmon` runs in
+  `crio-conmon-<id>.scope`, read as the container's: its root, the host's,
+  gave every image the node's packages. conmon is a host process now, for
+  inventory, `vulns` and eBPF attribution.
+- **eBPF on RHEL 9 kernels (RHCOS)**: exec paths were garbage (the
+  `sched_process_exec` record has one more common field there: the filename
+  offset is now read from the tracepoint's format).
+- **The runtime starting a container was reported at every start**: crun's
+  init (OpenShift) mounting the cgroup hierarchy as a critical `escape` and
+  writing its cgroups as `file_write`; runc's mounting the service account
+  token as `secret_read`.
+- **DNS / UDP events on Ubuntu 6.8 kernels** (and RHEL 9's 5.14): the
+  `cgroup_skb` program was refused by the verifier, its "current task"
+  helpers depend on the kernel. It calls none now: these events carry their
+  pod, not a process.
+- **Audit log on OpenShift**: the controllers' service accounts
+  (`openshift-*` namespaces) listing secrets all day were reported.
+
 ## [v1.8.1]
 
 ### Security

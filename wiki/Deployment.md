@@ -98,7 +98,8 @@ What the pod runs as:
 |---|---|
 | RBAC | read-only: events list/watch, pods get/list/watch, pods/log get, nodes get/list, the `kube-system` namespace (its UID is the cluster id) |
 | Host | `hostPID` (container processes, their `/proc/<pid>/root` and maps) and tracefs, read-only |
-| Capabilities | `drop: ALL`, then `BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`, `DAC_READ_SEARCH`; no privileged mode, `readOnlyRootFilesystem` |
+| Capabilities | `drop: ALL`, then `BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`, `DAC_READ_SEARCH`, `NET_ADMIN`; no privileged mode, `readOnlyRootFilesystem` |
+| AppArmor | `Unconfined`: reading another process's `/proc/<pid>/root` is a ptrace read, which the runtime's default profile (`cri-containerd.apparmor.d` on Ubuntu, Debian, SUSE) denies. Ignored where AppArmor is off (Talos, OpenShift) |
 | Network | the agent to mlab's relay (WebSocket) and upload host; k3sec to the API server only |
 
 **The ConfigMap is the node's policy, and the ceiling.** mlab chooses the
@@ -131,6 +132,32 @@ The same binary runs standalone: a privileged pod (`hostPID`,
 `privileged: true`) with `args: ["watch", "--vulns", "-o", "json"]`, the RBAC
 above, and NDJSON on stdout for your log collector. `--ebpf --rules
 /usr/share/k3sec/rules` adds the kernel events and YARA detections.
+
+### On OpenShift, OKD, MicroShift
+
+OpenShift admits a pod through a SecurityContextConstraints (SCC), and its
+default, `restricted-v2`, refuses `hostPID`, `hostPath` and every added
+capability: the DaemonSet stays at 0 pods with `unable to validate against
+any security context constraint`. Apply the SCC k3sec needs with the
+manifest:
+
+```bash
+oc create namespace k3sec
+oc -n k3sec create secret generic k3sec-enroll --from-literal=code=<cluster enrolment code>
+oc apply -f k3sec.yaml -f https://raw.githubusercontent.com/mlab-sh/k3sec/main/deploy/openshift/scc.yaml
+oc -n k3sec get pods -o custom-columns=POD:.metadata.name,SCC:.metadata.annotations.openshift\.io/scc
+```
+
+The SCC (`k3sec`, for the `k3sec:k3sec` service account only) grants exactly
+the DaemonSet's host access and capabilities, not the `privileged` SCC: no
+privileged container, no host network or IPC, no privilege escalation.
+SELinux needs nothing: CRI-O runs this container (`hostPID`) as `spc_t`,
+with no denial.
+The namespace keeps its `privileged` Pod Security labels (OpenShift's label
+sync sees the SCC).
+
+For the [audit log](Audit-Log#openshift), the default audit profile logs
+metadata only: set `WriteRequestBodies`.
 
 ## Network
 

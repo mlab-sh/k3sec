@@ -64,6 +64,13 @@ impl MlabClient {
             .user_agent(concat!("k3sec/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
+            // Mozilla's roots on top of the system's (a proxy's CA): a host or
+            // image with no CA bundle still reaches vuln.mlab.sh, as in 1.8.
+            .tls_certs_merge(
+                webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                    .iter()
+                    .filter_map(|c| reqwest::Certificate::from_der(c).ok()),
+            )
             .build()
             .context("failed to build HTTP client")?;
         Ok(Self {

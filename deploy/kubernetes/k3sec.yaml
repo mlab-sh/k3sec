@@ -122,7 +122,7 @@ spec:
                   - { key: type, operator: NotIn, values: [virtual-kubelet] }
       containers:
         - name: k3sec
-          image: ghcr.io/mlab-sh/k3sec:1.8.1
+          image: ghcr.io/mlab-sh/k3sec:1.9.0
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
@@ -132,6 +132,10 @@ spec:
             #   value: "...."
           securityContext:
             runAsUser: 0
+            # Other processes' /proc/<pid>/root, maps and exe are ptrace reads,
+            # which the runtime's default AppArmor profile (Ubuntu, Debian,
+            # SUSE: cri-containerd.apparmor.d) denies: no inventory, no vulns.
+            appArmorProfile: { type: Unconfined }
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:

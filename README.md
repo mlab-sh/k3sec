@@ -50,9 +50,10 @@ and cgroups and talks to the standard Kubernetes API.
 | k0s | Tested: `inventory`, `vulns`, `watch` |
 | Vanilla Kubernetes (kubeadm, kind) | Tested: `inventory`, `vulns`, `watch` |
 | Talos | Tested: `inventory`, `vulns`, `watch` |
+| OpenShift, OKD, MicroShift | Tested on MicroShift (OKD 5.0, CRI-O + crun, SELinux enforcing): `inventory`, `vulns`, `watch`, audit log. Apply [`deploy/openshift/scc.yaml`](deploy/openshift/scc.yaml) with the manifest |
 | EKS, GKE, AKS | Expected to work, not tested. Fargate and virtual-kubelet nodes are skipped and named in a warning; GKE Autopilot refuses `hostPID` |
 | Docker or Podman host, no cluster (`--docker`, `--podman`) | Tested: `inventory`, `vulns`, `watch --ebpf` |
-| CRI-O / cri-dockerd nodes | Containers, events and runtime version matching; not tested on a live node |
+| CRI-O / cri-dockerd nodes | CRI-O tested (OpenShift row); cri-dockerd: containers, events and runtime version matching, not tested on a live node |
 
 Details on the [wiki home](https://github.com/mlab-sh/k3sec/wiki#cluster-compatibility).
 

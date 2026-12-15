@@ -7,11 +7,18 @@ except the "distro not matched" one (format shown, no such image on the lab).
 ## `inventory needs root`
 
 ```text
-error: inventory needs root to read containers' filesystems (/proc/<pid>/root): re-run with sudo, or as a privileged DaemonSet with hostPID
+error: inventory needs root to read containers' filesystems (/proc/<pid>/root): re-run with sudo, or as a DaemonSet with hostPID and SYS_PTRACE; in a pod, an AppArmor profile may deny it (`appArmorProfile: Unconfined`, see deploy/kubernetes/k3sec.yaml)
 ```
 
 `inventory`, `vulns` and `watch --vulns` read other processes' roots. Run with
 `sudo`, or see [Deployment](Deployment). Checked before contacting the cluster.
+
+In a pod that has root, `hostPID` and `SYS_PTRACE`, it is AppArmor: the
+runtime's default profile (`cri-containerd.apparmor.d`, Ubuntu / Debian /
+SUSE nodes) denies the ptrace read. The node's kernel log shows it:
+`apparmor="DENIED" operation="ptrace" profile="cri-containerd.apparmor.d"`.
+The manifest sets `appArmorProfile: { type: Unconfined }` (Kubernetes 1.30+);
+a DaemonSet of your own needs it too.
 
 ## Kubeconfig / cluster
 

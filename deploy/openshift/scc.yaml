@@ -1,0 +1,28 @@
+# OpenShift / OKD / MicroShift: what the k3sec DaemonSet needs, on top of
+# deploy/kubernetes/k3sec.yaml. Without it the default `restricted-v2` SCC
+# refuses the pods (hostPID, hostPath, capabilities).
+#
+#   oc apply -f deploy/kubernetes/k3sec.yaml -f deploy/openshift/scc.yaml
+#
+# No privileged mode: exactly the DaemonSet's host access and capabilities.
+apiVersion: security.openshift.io/v1
+kind: SecurityContextConstraints
+metadata:
+  name: k3sec
+users:
+  - system:serviceaccount:k3sec:k3sec
+allowHostPID: true
+allowHostDirVolumePlugin: true
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPorts: false
+allowPrivilegedContainer: false
+allowPrivilegeEscalation: false
+allowedCapabilities: [BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE, DAC_READ_SEARCH, NET_ADMIN]
+requiredDropCapabilities: []
+readOnlyRootFilesystem: false
+runAsUser: { type: RunAsAny }
+fsGroup: { type: RunAsAny }
+supplementalGroups: { type: RunAsAny }
+seLinuxContext: { type: MustRunAs }
+volumes: [configMap, downwardAPI, emptyDir, hostPath, projected, secret]
