@@ -8,8 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Args;
 
-use k3sec_core::{docker, NodeVersions, OutputFormat, PodContainer};
+use k3sec_core::docker::Engine;
+use k3sec_core::{NodeVersions, OutputFormat, PodContainer};
 use k3sec_inventory::render::{self, Filter};
+use k3sec_inventory::vex::{is_hardened_image, Vex};
 use k3sec_inventory::{
     check_root_access, group_by_image, match_images, node_inventory, pids_by_container, scan_image,
     Cache, ImageInventory, LangLimits, MlabClient, VulnSeverity,
@@ -97,14 +99,20 @@ pub struct VulnsArgs {
     /// Only vulns in CISA / EU KEV (known exploited).
     #[arg(long)]
     pub kev_only: bool,
+
+    /// OpenVEX statements to apply: a file or a directory of them (e.g. a
+    /// clone of github.com/docker-hardened-images/advisories, `vex/`).
+    /// Findings stated `not_affected` or `fixed` are dropped.
+    #[arg(long, value_name = "PATH")]
+    pub vex: Option<PathBuf>,
 }
 
 pub async fn inventory(
     kubeconfig: Option<PathBuf>,
-    docker: bool,
+    engine: Option<Engine>,
     args: InventoryArgs,
 ) -> Result<()> {
-    let (node, images) = collect(kubeconfig, docker, &args.scope).await?;
+    let (node, images) = collect(kubeconfig, engine.as_ref(), &args.scope).await?;
     if let Some(dir) = &args.sbom {
         for inv in images.iter().filter(|i| !i.containers.is_empty()) {
             let path = k3sec_inventory::sbom::write(dir, inv)?;
@@ -120,13 +128,34 @@ pub async fn inventory(
     print(&out)
 }
 
-pub async fn vulns(kubeconfig: Option<PathBuf>, docker: bool, args: VulnsArgs) -> Result<()> {
+pub async fn vulns(
+    kubeconfig: Option<PathBuf>,
+    engine: Option<Engine>,
+    args: VulnsArgs,
+) -> Result<()> {
     let client = args.mlab.client()?;
-    let (node, mut images) = collect(kubeconfig, docker, &args.scope).await?;
+    let vex = args.vex.as_deref().map(Vex::load).transpose()?;
+    let (node, mut images) = collect(kubeconfig, engine.as_ref(), &args.scope).await?;
     if let Some(n) = &node {
         images.push(node_inventory(n, args.scope.match_kernel));
     }
-    let vulns = match_images(&client, &args.mlab.cache(), &images).await;
+    let mut vulns = match_images(&client, &args.mlab.cache(), &images).await;
+    for (inv, v) in images.iter_mut().zip(vulns.iter_mut()) {
+        match &vex {
+            Some(vex) => {
+                let n = vex.apply(inv, v);
+                if n > 0 {
+                    inv.warnings.push(format!(
+                        "{n} findings dropped by VEX (not_affected / fixed)"
+                    ));
+                }
+            }
+            None if is_hardened_image(inv) => inv.warnings.push(
+                "Docker Hardened Image: its VEX is not applied (--vex <advisories/vex>)".into(),
+            ),
+            None => {}
+        }
+    }
     let results: Vec<_> = images.iter().zip(vulns.iter()).collect();
     let filter = Filter {
         min_severity: args.min_severity,
@@ -146,14 +175,14 @@ pub async fn vulns(kubeconfig: Option<PathBuf>, docker: bool, args: VulnsArgs) -
 /// List this node's containers, then inventory each image once.
 async fn collect(
     kubeconfig: Option<PathBuf>,
-    docker: bool,
+    engine: Option<&Engine>,
     scope: &ScopeArgs,
 ) -> Result<(Option<NodeVersions>, Vec<ImageInventory>)> {
     // Local and cheap: fail on missing privileges before touching the cluster.
     check_root_access()?;
-    // A Docker host has no node stack to match (kubelet, containerd version).
-    let (node, containers) = if docker {
-        (None, docker::list_containers(&docker::data_root())?)
+    // A Docker / Podman host has no node stack to match (kubelet, containerd version).
+    let (node, containers) = if let Some(engine) = engine {
+        (None, engine.list()?)
     } else {
         cluster_containers(kubeconfig, scope).await?
     };

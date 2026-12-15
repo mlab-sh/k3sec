@@ -14,6 +14,8 @@ pub enum Lockfile {
     PoetryLock,
     ComposerLock,
     GemfileLock,
+    /// .NET `<app>.deps.json`, and the shared runtimes' own.
+    DepsJson,
 }
 
 impl Lockfile {
@@ -27,6 +29,7 @@ impl Lockfile {
             "poetry.lock" => Self::PoetryLock,
             "composer.lock" => Self::ComposerLock,
             "Gemfile.lock" => Self::GemfileLock,
+            n if n.ends_with(".deps.json") => Self::DepsJson,
             _ => return None,
         })
     }
@@ -40,6 +43,7 @@ impl Lockfile {
             Self::Requirements | Self::PoetryLock => "PyPI",
             Self::ComposerLock => "Packagist",
             Self::GemfileLock => "RubyGems",
+            Self::DepsJson => "NuGet",
         }
     }
 
@@ -53,6 +57,7 @@ impl Lockfile {
             Self::Requirements => requirements(content),
             Self::ComposerLock => composer_lock(content),
             Self::GemfileLock => gemfile_lock(content),
+            Self::DepsJson => deps_json(content),
         }
     }
 }
@@ -200,11 +205,42 @@ fn gemfile_lock(content: &str) -> Vec<(String, String)> {
         }
         if let Some(spec) = line.strip_prefix("    ") {
             if let Some((name, rest)) = spec.split_once(" (") {
-                out.push((name.to_string(), rest.trim_end_matches(')').to_string()));
+                // `2.3.2-x86_64-linux`: the platform follows a dash, the
+                // version itself has none (prereleases use dots).
+                let version = rest.trim_end_matches(')');
+                let version = version.split_once('-').map_or(version, |(v, _)| v);
+                let entry = (name.to_string(), version.to_string());
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
             }
         }
     }
     out
+}
+
+/// `libraries` of a .deps.json: `"Name/Version": {"type": "package"}`. The
+/// app itself (`project`) has no advisories; a shared runtime lists itself
+/// as a `runtimepack` (`Microsoft.AspNetCore.App.Runtime.linux-x64/8.0.33`).
+fn deps_json(content: &str) -> Vec<(String, String)> {
+    let Ok(doc) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+    let Some(libs) = doc.get("libraries").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    libs.iter()
+        .filter(|(_, v)| {
+            matches!(
+                v.get("type").and_then(Value::as_str),
+                Some("package" | "runtimepack")
+            )
+        })
+        .filter_map(|(k, _)| {
+            let (name, version) = k.rsplit_once('/')?;
+            Some((name.to_string(), version.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -296,11 +332,48 @@ mod tests {
         );
         let g = fixture("Gemfile.lock");
         assert!(has(&g, "rails", "7.1.3"));
-        assert!(has(&g, "nokogiri", "1.16.2-x86_64-linux"));
+        // The platform is dropped: advisories name the version alone.
+        assert!(has(&g, "nokogiri", "1.16.2"));
         assert!(
             !g.iter()
                 .any(|(_, v)| v.starts_with('=') || v.starts_with('>')),
             "nested requirement lines are not specs"
+        );
+    }
+
+    #[test]
+    fn gemfile_lock_platform_variants_are_one_version() {
+        let lock = "GEM\n  remote: https://rubygems.org/\n  specs:\n    commonmarker (2.3.2)\n    commonmarker (2.3.2-x86_64-linux)\n    commonmarker (2.3.2-arm64-darwin)\n    rails (8.0.0.beta1)\n";
+        assert_eq!(
+            gemfile_lock(lock),
+            [
+                ("commonmarker".to_string(), "2.3.2".to_string()),
+                ("rails".to_string(), "8.0.0.beta1".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn deps_json_packages_and_runtime_packs() {
+        let deps = r#"{"libraries": {
+            "AspNetCoreRazorApp/1.0.0": {"type": "project"},
+            "Newtonsoft.Json/13.0.1": {"type": "package", "serviceable": true},
+            "Microsoft.AspNetCore.App.Runtime.linux-x64/8.0.33": {"type": "runtimepack"}}}"#;
+        let mut got = deps_json(deps);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                (
+                    "Microsoft.AspNetCore.App.Runtime.linux-x64".to_string(),
+                    "8.0.33".to_string()
+                ),
+                ("Newtonsoft.Json".to_string(), "13.0.1".to_string())
+            ]
+        );
+        assert_eq!(
+            Lockfile::from_name("app.deps.json"),
+            Some(Lockfile::DepsJson)
         );
     }
 }

@@ -82,6 +82,27 @@ pub struct Advisory {
     pub database_specific: Option<serde_json::Value>,
     #[serde(default)]
     pub affected: Vec<Affected>,
+    /// CVSS vectors (`{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/…"}`).
+    #[serde(default)]
+    pub severity: Vec<OsvSeverity>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OsvSeverity {
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub score: String,
+}
+
+impl Advisory {
+    /// The highest CVSS v3 base score among its vectors, scored locally.
+    pub fn cvss_v3(&self) -> Option<f64> {
+        self.severity
+            .iter()
+            .filter_map(|s| crate::cvss::v3_base_score(&s.score))
+            .reduce(f64::max)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -209,7 +230,8 @@ pub struct ImageVulns {
 const CHUNK: usize = 512;
 /// Concurrent CVE enrichment requests.
 const ENRICH_CONCURRENCY: usize = 8;
-/// CVEs enriched one by one per run. A single dormant `linux-libc-dev` drags
+/// CVEs enriched one by one per run, those whose advisories carry no CVSS v3
+/// vector (the others are scored locally). A single dormant `linux-libc-dev` drags
 /// in the ~9k CVEs Debian files against its `linux` source package.
 const ENRICH_MAX: usize = 800;
 
@@ -339,13 +361,53 @@ async fn scan_all(
     source: &dyn VulnSource,
     coords: &[Coordinate],
 ) -> Result<Vec<Option<Vec<Advisory>>>> {
-    let mut all = Vec::with_capacity(coords.len());
-    for chunk in coords.chunks(CHUNK) {
+    // RHEL 8/9 advisories are filed per repository and an rpmdb doesn't say
+    // which one a package came from: a `::baseos` coordinate also asks `::appstream`.
+    let mut asked = Vec::with_capacity(coords.len());
+    let mut owner = Vec::with_capacity(coords.len());
+    for (i, c) in coords.iter().enumerate() {
+        asked.push(c.clone());
+        owner.push(i);
+        if let Some(app) = appstream_twin(c) {
+            asked.push(app);
+            owner.push(i);
+        }
+    }
+    let mut all: Vec<Option<Vec<Advisory>>> = vec![None; coords.len()];
+    for (chunk, owners) in asked.chunks(CHUNK).zip(owner.chunks(CHUNK)) {
         let mut answers = source.scan(chunk).await?;
         answers.resize(chunk.len(), None); // a short answer is "not scanned"
-        all.extend(answers);
+        for (answer, &i) in answers.into_iter().zip(owners) {
+            if let Some(advs) = answer {
+                all[i].get_or_insert_with(Vec::new).extend(advs);
+            }
+        }
     }
     Ok(all)
+}
+
+fn appstream_twin(c: &Coordinate) -> Option<Coordinate> {
+    let Coordinate::Eco {
+        ecosystem,
+        name,
+        version,
+    } = c
+    else {
+        return None;
+    };
+    let stream = ecosystem.strip_suffix("::baseos")?;
+    stream
+        .starts_with("Red Hat:")
+        .then(|| Coordinate::eco(format!("{stream}::appstream"), name, version))
+}
+
+/// Same feed product, a Red Hat repository suffix (`::appstream`) aside.
+fn same_ecosystem(advisory: &str, asked: &str) -> bool {
+    let stream = |e: &str| match e.strip_prefix("Red Hat:") {
+        Some(_) => e.split("::").next().unwrap_or(e).to_string(),
+        None => e.to_string(),
+    };
+    advisory == asked || stream(advisory) == stream(asked)
 }
 
 /// The KEV catalogue, from the cache or the source; `None` if unavailable.
@@ -449,6 +511,7 @@ pub fn findings_for(
             .map(VulnSeverity::from_label)
             .unwrap_or(VulnSeverity::Unknown);
         let fixed = fixed_version(adv, coord, installed);
+        let score = adv.cvss_v3();
         // A distro errata (RLSA-…) can fix several CVEs: one finding each.
         for id in cves_of(adv) {
             let f = by_id.entry(id.clone()).or_insert_with(|| Finding {
@@ -467,6 +530,10 @@ pub fn findings_for(
             });
             f.advisories.push(adv.id.clone());
             f.severity = f.severity.max(label);
+            if let Some(s) = score.filter(|s| f.cvss.is_none_or(|c| *s > c)) {
+                f.cvss = Some(s);
+                f.severity = VulnSeverity::from_cvss(s);
+            }
             if f.fixed.is_none() {
                 f.fixed = fixed.clone();
             }
@@ -550,7 +617,7 @@ fn fixed_version(adv: &Advisory, coord: &Coordinate, installed: &str) -> Option<
     let mut best: Option<String> = None;
     for aff in &adv.affected {
         if let (Some(p), Some(eco), Some(name)) = (&aff.package, eco, name) {
-            if p.ecosystem != eco || p.name != name {
+            if !same_ecosystem(&p.ecosystem, eco) || p.name != name {
                 continue;
             }
         }
@@ -576,9 +643,19 @@ fn fixed_version(adv: &Advisory, coord: &Coordinate, installed: &str) -> Option<
 
 /// Loose version ordering across ecosystems: digit runs compare numerically,
 /// letter runs lexically, `~` (dpkg pre-release) sorts lowest, even below the
-/// end of the string. Good enough to pick the right range: the source has
-/// already decided what is affected.
+/// end of the string. An `N:` epoch (dpkg, rpm) compares first and defaults
+/// to 0: Red Hat writes `0:2.28-251.el8` where the rpmdb says `2.28-225.el8`.
+/// Good enough to pick the right range: the source has already decided what
+/// is affected.
 pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn epoch(s: &str) -> (u64, &str) {
+        match s.split_once(':') {
+            Some((e, rest)) if !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()) => {
+                (e.parse().unwrap_or(u64::MAX), rest)
+            }
+            _ => (0, s),
+        }
+    }
     fn tokens(s: &str) -> Vec<(u8, u64, String)> {
         let mut out = Vec::new();
         let mut chars = s.trim_start_matches('v').chars().peekable();
@@ -607,7 +684,8 @@ pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         out.push((1, 0, String::new())); // end: above `~`, below anything else
         out
     }
-    tokens(a).cmp(&tokens(b))
+    let ((ea, a), (eb, b)) = (epoch(a), epoch(b));
+    ea.cmp(&eb).then_with(|| tokens(a).cmp(&tokens(b)))
 }
 
 #[cfg(test)]
@@ -620,6 +698,74 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    /// Answers only for one ecosystem, records what was asked.
+    struct StreamSource {
+        answers_for: &'static str,
+        asked: std::sync::Mutex<Vec<Coordinate>>,
+    }
+
+    #[async_trait::async_trait]
+    impl VulnSource for StreamSource {
+        fn id(&self) -> &str {
+            "stream"
+        }
+        async fn scan(&self, coords: &[Coordinate]) -> Result<Vec<Option<Vec<Advisory>>>> {
+            self.asked.lock().unwrap().extend(coords.iter().cloned());
+            Ok(coords
+                .iter()
+                .map(|c| match c {
+                    Coordinate::Eco { ecosystem, .. } if ecosystem == self.answers_for => {
+                        Some(vec![adv(serde_json::json!({
+                            "id": "RHSA-2024:0001",
+                            "aliases": ["CVE-2024-0001"],
+                            "affected": [{
+                                "package": {"ecosystem": self.answers_for, "name": "nginx"},
+                                "ranges": [{"type": "ECOSYSTEM", "events": [
+                                    {"introduced": "0"}, {"fixed": "1:1.20.1-16.el9"}]}]
+                            }]
+                        }))])
+                    }
+                    _ => Some(Vec::new()),
+                })
+                .collect())
+        }
+        async fn cve(&self, _id: &str) -> Result<Option<CveInfo>> {
+            Ok(None)
+        }
+    }
+
+    #[tokio::test]
+    async fn rhel_baseos_also_asks_appstream() {
+        let src = StreamSource {
+            answers_for: "Red Hat:enterprise_linux:9::appstream",
+            asked: Default::default(),
+        };
+        let nginx = Coordinate::eco(
+            "Red Hat:enterprise_linux:9::baseos",
+            "nginx",
+            "1:1.20.1-14.el9",
+        );
+        let debian = Coordinate::eco("Debian:12", "nginx", "1.22.1-9");
+        let got = scan_all(&src, &[nginx.clone(), debian]).await.unwrap();
+        assert_eq!(
+            src.asked.lock().unwrap().len(),
+            3,
+            "baseos, appstream, debian"
+        );
+        assert_eq!(got.len(), 2);
+        let advs = got[0].as_ref().unwrap();
+        assert_eq!(
+            advs.len(),
+            1,
+            "the appstream advisory lands on the baseos coordinate"
+        );
+        assert_eq!(
+            fixed_version(&advs[0], &nginx, "1:1.20.1-14.el9").as_deref(),
+            Some("1:1.20.1-16.el9")
+        );
+        assert!(got[1].as_ref().unwrap().is_empty());
+    }
+
     #[test]
     fn version_ordering() {
         assert_eq!(
@@ -629,6 +775,13 @@ mod tests {
         assert_eq!(version_cmp("1.36.1-r20", "1.36.1-r7"), Ordering::Greater);
         assert_eq!(version_cmp("3.0.15-1~deb12u1", "3.0.15-1"), Ordering::Less);
         assert_eq!(version_cmp("v1.9.1", "1.9.1"), Ordering::Equal);
+        // A missing epoch is 0, and the epoch outranks the rest.
+        assert_eq!(
+            version_cmp("2.28-225.el8_8.6", "0:2.28-251.el8_10.2"),
+            Ordering::Less
+        );
+        assert_eq!(version_cmp("0:1.2-3", "1.2-3"), Ordering::Equal);
+        assert_eq!(version_cmp("1:1.0-1", "2.0-1"), Ordering::Greater);
     }
 
     #[test]

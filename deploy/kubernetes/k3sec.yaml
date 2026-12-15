@@ -111,9 +111,18 @@ spec:
       hostPID: true
       tolerations:
         - operator: Exists # every node, control plane included
+      # Not on serverless nodes (EKS Fargate, virtual kubelet): no host there,
+      # the pod would stay pending.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - { key: eks.amazonaws.com/compute-type, operator: NotIn, values: [fargate] }
+                  - { key: type, operator: NotIn, values: [virtual-kubelet] }
       containers:
         - name: k3sec
-          image: ghcr.io/mlab-sh/k3sec:1.7.0
+          image: ghcr.io/mlab-sh/k3sec:1.8.0
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
@@ -133,6 +142,7 @@ spec:
                 - SYS_RESOURCE # locked memory for BPF maps (older kernels)
                 - SYS_PTRACE # other processes' /proc/<pid>/root, maps, exe
                 - DAC_READ_SEARCH # files of any owner inside containers
+                - NET_ADMIN # the DNS / UDP egress program on the root cgroup
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { memory: 512Mi }

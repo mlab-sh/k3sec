@@ -67,6 +67,7 @@ pub fn scan_image(
     let (mut packages, mut warnings) = pkgdb::read(&rootfs, os.as_ref());
     if packages.is_empty() && warnings.is_empty() {
         warnings.push("no OS package database found (scratch or distroless-static image?)".into());
+        packages.extend(pkgdb::busybox(&rootfs));
     }
     let index = FileIndex::build(&rootfs, &packages);
 
@@ -78,7 +79,7 @@ pub fn scan_image(
         mapped.iter().map(String::as_str),
     );
 
-    let exes: Vec<String> = pids
+    let mut exes: Vec<String> = pids
         .iter()
         .filter_map(|p| std::fs::read_link(format!("/proc/{p}/exe")).ok())
         .map(|p| {
@@ -87,8 +88,37 @@ pub fn scan_image(
                 .to_string()
         })
         .collect();
-    let mut lang = lang::scan(&rootfs, &exes, limits);
+    // An open jar is code the JVM loads from: as loaded as a running binary.
+    exes.extend(
+        pids.iter()
+            .flat_map(|&p| procfs::open_files(p))
+            .filter(|f| lang::is_java_archive(f)),
+    );
+    // Runtimes built from source: loaded when running or mapped (libpython).
+    let mut runtimes = pkgdb::runtimes::scan(&rootfs, |p| index.owner(&rootfs, p).is_some());
+    for p in &mut runtimes {
+        if p.files
+            .iter()
+            .any(|f| mapped.contains(f) || exes.contains(f))
+        {
+            p.reachability = crate::model::Reachability::Loaded;
+        }
+    }
+    packages.extend(runtimes);
+    let cwds: Vec<String> = pids
+        .iter()
+        .filter_map(|p| std::fs::read_link(format!("/proc/{p}/cwd")).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let mut lang = lang::scan(&rootfs, &exes, &cwds, limits);
     crate::reach::mark_running_binaries(&mut lang, &exes);
+    // A language package whose own native code is mapped (a Python C extension).
+    for p in lang
+        .iter_mut()
+        .filter(|p| p.files.iter().any(|f| mapped.contains(f)))
+    {
+        p.reachability = crate::model::Reachability::Loaded;
+    }
     packages.extend(lang);
 
     let inventory = ImageInventory {
@@ -107,7 +137,8 @@ pub fn scan_image(
     })
 }
 
-/// The node's k3s / containerd (and, opt-in, kernel) as a pseudo-image.
+/// The node's k3s / kubelet, its runtime (containerd, CRI-O, Docker through
+/// cri-dockerd) and, opt-in, its kernel, as a pseudo-image.
 ///
 /// The kernel is matched by CPE against NVD, which knows nothing of distro
 /// backports: thousands of hits for any version, hence `match_kernel`.
@@ -158,6 +189,17 @@ pub fn node_inventory(v: &NodeVersions, match_kernel: bool) -> ImageInventory {
         p.name = "containerd".into();
         p.version = ver.to_string();
         packages.push(p);
+    } else if let Some(ver) = v.container_runtime.strip_prefix("cri-o://") {
+        let mut p = go("github.com/cri-o/cri-o", &format!("v{ver}"));
+        p.name = "cri-o".into();
+        p.version = ver.to_string();
+        packages.push(p);
+    } else if let Some(ver) = v.container_runtime.strip_prefix("docker://") {
+        // cri-dockerd: the engine is Moby, a pre-modules Go project.
+        let mut p = go("github.com/moby/moby", &format!("v{ver}+incompatible"));
+        p.name = "docker".into();
+        p.version = ver.to_string();
+        packages.push(p);
     }
     if !v.kernel.is_empty() {
         let upstream: String = v
@@ -187,6 +229,7 @@ pub fn node_inventory(v: &NodeVersions, match_kernel: bool) -> ImageInventory {
             id: "node".into(),
             version_id: String::new(),
             pretty_name: v.os_image.clone(),
+            ..Default::default()
         }),
         containers: Vec::new(),
         packages,
@@ -284,6 +327,38 @@ mod tests {
                 "github.com/containerd/containerd",
                 "v1.7.27"
             ))
+        );
+
+        let runtime = |r: &str| {
+            let inv = node_inventory(
+                &NodeVersions {
+                    container_runtime: r.into(),
+                    ..Default::default()
+                },
+                false,
+            );
+            let p = inv.packages.into_iter().next().unwrap();
+            (p.name, p.version, p.coordinate)
+        };
+        assert_eq!(
+            runtime("cri-o://1.30.4"),
+            (
+                "cri-o".into(),
+                "1.30.4".into(),
+                Some(Coordinate::eco("Go", "github.com/cri-o/cri-o", "v1.30.4"))
+            )
+        );
+        assert_eq!(
+            runtime("docker://24.0.5"),
+            (
+                "docker".into(),
+                "24.0.5".into(),
+                Some(Coordinate::eco(
+                    "Go",
+                    "github.com/moby/moby",
+                    "v24.0.5+incompatible"
+                ))
+            )
         );
 
         let eks = node_inventory(

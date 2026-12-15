@@ -35,7 +35,30 @@ pub enum ProbeKind {
     Connect,
     /// Write-open of a file under a sensitive path.
     FileWrite,
+    /// A process ends. Only when asked for (`--kind exit`): it doubles the
+    /// volume of exec.
+    Exit,
+    /// Read-open of a credential (service account token, SSH or cloud keys).
+    SecretRead,
+    /// A container-escape primitive: a cgroup `release_agent` or
+    /// `core_pattern` write, a connect to the container runtime's socket, a
+    /// host device or cgroup mount.
+    Escape,
+    /// A non-root process becomes root (setuid binary, setuid call).
+    Privesc,
+    /// A TCP socket starts listening.
+    Listen,
+    /// An inbound TCP connection accepted. Only when asked for: a server
+    /// accepts all day.
+    Accept,
+    /// A DNS query, with its name.
+    Dns,
+    /// A UDP datagram sent, DNS aside. Only when asked for.
+    Udp,
 }
+
+/// Kinds reported only when `--kind` names them: too frequent otherwise.
+const OPT_IN: [ProbeKind; 3] = [ProbeKind::Exit, ProbeKind::Accept, ProbeKind::Udp];
 
 impl ProbeKind {
     /// The canonical `SecEvent.kind` string for this event kind.
@@ -44,6 +67,14 @@ impl ProbeKind {
             ProbeKind::Exec => "exec",
             ProbeKind::Connect => "connect",
             ProbeKind::FileWrite => "file_write",
+            ProbeKind::Exit => "exit",
+            ProbeKind::SecretRead => "secret_read",
+            ProbeKind::Escape => "escape",
+            ProbeKind::Privesc => "privesc",
+            ProbeKind::Listen => "listen",
+            ProbeKind::Accept => "accept",
+            ProbeKind::Dns => "dns",
+            ProbeKind::Udp => "udp",
         }
     }
 }
@@ -60,9 +91,9 @@ impl KindFilter {
         Self { kinds }
     }
 
-    /// Whether `kind` should be emitted.
+    /// Whether `kind` should be emitted. `exit`, `accept`, `udp` only when listed.
     pub fn allows(&self, kind: ProbeKind) -> bool {
-        self.kinds.is_empty() || self.kinds.contains(&kind)
+        self.kinds.contains(&kind) || (self.kinds.is_empty() && !OPT_IN.contains(&kind))
     }
 
     /// True when no kind is filtered out.
@@ -191,6 +222,10 @@ mod tests {
         assert!(f.allows(ProbeKind::Exec));
         assert!(f.allows(ProbeKind::Connect));
         assert!(f.allows(ProbeKind::FileWrite));
+        assert!(!f.allows(ProbeKind::Exit), "exit only when asked for");
+        assert!(KindFilter::new(vec![ProbeKind::Exit]).allows(ProbeKind::Exit));
+        assert!(f.allows(ProbeKind::Dns) && f.allows(ProbeKind::Listen));
+        assert!(!f.allows(ProbeKind::Accept) && !f.allows(ProbeKind::Udp));
     }
 
     #[test]

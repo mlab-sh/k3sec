@@ -35,8 +35,152 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the watchers now back off.
 - **`k3sec serve` reports what it does not monitor**: a source missing RBAC is
   `failed` with `error: "forbidden for …"` in `status`, re-checked every
-  heartbeat. A forbidden own-pod read names the cause instead of `node
+  minute. A forbidden own-pod read names the cause instead of `node
   unknown`.
+
+## [v1.8.0]
+
+### Added
+
+- **Red Hat family matched**: RHEL / UBI 8, 9 and 10, Hummingbird and Oracle
+  Linux OS packages are matched against Red Hat's advisories, the product
+  stream taken from the image's `CPE_NAME` (`Red Hat:hummingbird:1`,
+  `Red Hat:enterprise_linux:9::baseos`). RHEL 8/9 ask both `baseos` and
+  `appstream`. Oracle Linux has no feed of its own: it is matched against RHEL,
+  with a warning. Only fixed CVEs (errata) are reported for Red Hat.
+- **rpmdb in `/usr/lib/sysimage/rpm`** (Fedora 36+, RHEL 10, Hummingbird): 0 to
+  11 of 11 Hummingbird images inventoried. Trivy reports no OS on them, grype
+  takes them for Fedora and finds nothing.
+- **Berkeley DB rpmdb** (RHEL / UBI 8, EL7): UBI 8 inventoried, 101 packages
+  as `rpm -qa` lists them.
+- **Wolfi / Chainguard** images matched; **BusyBox** seen (by CPE) in images
+  without a package database, such as the official Prometheus ones.
+- **Java dependencies**: Maven coordinates from `pom.properties` in jars and
+  in the jars a fat jar nests (`BOOT-INF/lib/`, `WEB-INF/lib/`). The jars a
+  JVM holds open are **loaded**. Log4Shell (`CVE-2021-44228`) is reported
+  loaded and KEV on a Spring Boot app; Elasticsearch shows 207 dependencies,
+  Keycloak 417.
+- **`vulns --vex <PATH>`**: OpenVEX statements applied (Docker Hardened
+  Images publish theirs); findings stated `not_affected` or `fixed` are
+  dropped. A DHI image scanned without it carries a warning. `dhi.io/nginx`:
+  33 findings, 17 loaded without; 5, none loaded, with.
+- **CVSS scored locally** from the advisory's v3 vector: on a 9 698-CVE image,
+  unscored CVEs go from 8 723 to 2 069, and the per-CVE lookup budget is kept
+  for the rest.
+- **Exec events without tracefs** (Talos in Docker): a raw tracepoint, the
+  path read from `/proc/<pid>/exe`.
+- **CRI-O and Docker (cri-dockerd)** runtimes in the node stack.
+- **Serverless nodes** (EKS Fargate, virtual kubelet): the DaemonSet's node
+  affinity skips them, and k3sec names them in a warning.
+- **Podman hosts** (`--podman`), rootful, from the container store.
+- **`watch --docker` / `--podman`** takes `--logs` (Docker `json-file`, Podman
+  `k8s-file`) and `--vulns` (new containers; `--rollback` adds running ones).
+- **Runtimes built from source**: Python, Node.js, PHP, Ruby, Perl, Apache
+  httpd and Redis in `/usr/local`, the JDK (`release` file) and the Go
+  toolchain, as the official images ship them, are matched by CPE (Go as
+  `stdlib`) and tagged loaded when running or mapped: 18 of 45 audited images
+  had their interpreter invisible.
+- **Python distributions** from `dist-info` / `egg-info` (Home Assistant:
+  1 641, as syft); a mapped C extension makes one loaded.
+- **`node_modules` without a hidden lockfile** read module by module (Ghost:
+  2 301), and the working directory of every container process is walked
+  (`/var/lib/ghost`, `/usr/src/redmine`).
+- **Rust crates** of `cargo auditable` binaries (`.dep-v0` section).
+- **Java without `pom.properties`**: named from the manifest and file name,
+  matched when the group is known (Spring, Ant, Groovy, Lucene…); Jenkins
+  plugins (`.hpi`, `.jpi`); two nesting levels. A Spring Boot app now shows
+  Spring4Shell (`CVE-2022-22965`, KEV).
+- **Go and Rust binaries on the PATH** read even when not running.
+- **Installed gems** from their gemspecs (`ruby:3.3`: 86, as syft); a
+  `Gemfile.lock` is trimmed to what is installed, gem platforms dropped.
+- **openSUSE / SLES** NDB rpmdb; openSUSE Leap and Tumbleweed matched.
+- **Arch Linux** packages (pacman), listed and tagged.
+- **.NET** `deps.json` (the runtimes themselves as NuGet runtime packs),
+  **PEAR** packages (as `pear/<name>` on Packagist), the **WordPress** core
+  (CPE) and its plugins, **Bitnami** components from their SPDX SBOMs.
+- **Drift**: running a binary from the container's writable layer (added or
+  changed after the container started) is a critical `exec`, with
+  `drift=true`.
+- **Process ancestry** on exec events (`ancestry` = `nginx > sh`, `ppid`), and
+  `exit` events (`--kind exit`).
+- **Suspicious execs**: fileless (memfd) and deleted binaries are critical;
+  hidden paths and temporary directories (`/tmp`, `/dev/shm`) are warnings.
+- **`secret_read`**: a process opening a service account token,
+  `/etc/shadow`, SSH keys or cloud and kubeconfig credentials.
+- **`escape`**: writes to `release_agent`, `core_pattern`, `modprobe` or
+  `uevent_helper`; connects to a container runtime socket; cgroup, kernel
+  interface (debugfs, bpf…) and disk mounts. Nothing reported when pods start.
+- **`privesc`**: a non-root process that becomes root (setuid).
+- **Network**: `listen`, `accept`, `dns` (with the name queried) and `udp`
+  (opt-in) events, from a `cgroup_skb` egress program. The DaemonSet now needs
+  `NET_ADMIN`.
+- **Cryptominers**: DNS queries for mining pools and miner binaries are
+  critical, stratum ports a warning; `rules/cryptominer.yar` catches a renamed
+  miner.
+- **YARA memory scans** after a suspicious exec: the process's anonymous
+  executable memory and its memfd and deleted mappings, so unpacked code is
+  matched too.
+- **MITRE ATT&CK** technique ids in `mitre` on eBPF events.
+- **`watch --detect <PATH>`**: your own detection rules, as JSON files. Each
+  rule has a CEL condition over the event and can raise its severity, add
+  MITRE ids or drop it. Rules reload when a file changes; a broken edit keeps
+  the rules in force.
+- **`watch --audit-log <PATH>`**: detections on the API server's audit log.
+  Critical: an anonymous request that went through, a cluster-admin grant, a
+  privileged or host-sharing pod or workload, `nodes/proxy`. Warning: exec,
+  attach or port-forward into a pod, secrets listed, tokens minted, a service
+  account probing its permissions, events deleted. On the wire to mlab.sh they
+  are `k8s-event`s with `kind: "audit"`.
+- **`watch --min-severity <LEVEL>`**: only events at least this severe are
+  printed, after `--detect` (which may raise them).
+- **Less noise**: a `connect`, `udp` or `dns` destination is reported once per
+  5 minutes per container; the next report carries `repeats`, how many were
+  held back. 50 connects to one address give 1 event.
+- **Host processes filtered in the kernel** (cgroup v2): once userspace has
+  seen a host cgroup, the kernel drops its events itself. 2 000 execs from a
+  host shell give 7 records instead of 2 000.
+- **Agent mode (`serve`) sends less**, on the same v1 wire:
+  - An image's dormant → loaded promotions are announced once per 2 minutes,
+    not on every exec. Each announcement makes mlab fetch the whole inventory.
+  - `status` goes out within 10 s of a change, else every 150 s (was every
+    60 s). It no longer carries the remote YARA source (up to 1 MiB).
+  - Events no longer say things twice: the payload drops what the metadata
+    or the object already says. An eBPF event goes from 423 to 300 B.
+  - A Kubernetes Event whose `count` goes up is sent once per 5 minutes, and
+    its payload on the wire is its `involvedObject` (1.1 KB to 0.1 KB).
+  - Batches are cut every 10 s instead of 2 s; a critical event still goes
+    at once. A busy minute is 8 envelopes instead of 30.
+- **`detect` and `audit_log` in agent mode**: set in the agent's local policy
+  (`[tools.k3sec.settings]`), as paths on the node. Rules that fail to load
+  stop the start with the reason.
+
+### Fixed
+
+- **eBPF events lost under load**: every `open()` on the host took a ring
+  buffer slot before its path was checked. A burst of 2 000 execs in a pod
+  gave 757 events, and an idle node dropped about 1 000 records every 30 s.
+  Paths are now checked first and the ring is 2 MiB: 2 000 of 2 000, no drop.
+- **Agent mode re-uploaded every inventory after `configure`**, with every
+  package back to dormant. What was loaded is now kept, and an image
+  rescanned unchanged is not announced again.
+- **`configure` refused every eBPF kind but exec, connect and file_write.**
+  It now accepts all of them, including the opt-in exit, accept and udp.
+- **Fixed versions of Red Hat advisories**: an `N:` epoch is now compared
+  first and a missing one counts as 0. `0:2.28-251.el8` was taken as older
+  than `2.28-225.el8`: on UBI 8.8, 11 of 221 findings had a fixed version, now
+  221.
+- **Go binaries over 256 MiB** (Vault, 550 MiB) were skipped: only their
+  `.go.buildinfo` section is read now. Vault: 0 to 496 modules.
+- **Nodes running in a container** (k3d, kind, k3s in Docker): the container
+  is taken from the kernel's cgroup id first, and PIDs are renumbered into
+  k3sec's own namespace, where they were the kernel's and pointed nowhere.
+- **Docker `data-root`** read from `/etc/docker/daemon.json`.
+- **Kernel header packages** (`linux-libc-dev`, `linux-headers`,
+  `kernel-headers`) are no longer matched: they carried every kernel CVE for a
+  kernel that does not run (golang:1.23: 7 126 findings, 1 075 now). On the
+  45-image audit: 37 388 findings, 17 192 now; loaded ones 2 968 → 3 266.
+- **Lockfiles that describe no installed software** are skipped: inside an
+  installed gem, `testdata`, the Go toolchain's own sources.
 
 ## [v1.7.0]
 

@@ -10,6 +10,13 @@ surfaces, with [yara-x](https://github.com/VirusTotal/yara-x):
   execs of a marked binary detected.
 - **file_write**: the file dropped under a sensitive path, debounced (500 ms of
   quiet) so a file being written is scanned once, settled.
+- **memory**: after a suspicious exec (fileless, deleted binary, drift), once
+  settled: the process's executable anonymous memory and everything a memfd or
+  a deleted file backs, read through `/proc/<pid>/mem` up to
+  `--max-scan-size`. Code unpacked or injected at runtime is in no file; on the
+  lab, a marker built at runtime in an anonymous `rwx` mapping of a fileless
+  process is matched "on the memory of pid N (6 regions)". Not done on every
+  exec: JIT runtimes (Node.js, Java) map large anonymous code.
 
 ```bash
 sudo k3sec watch --ebpf --rules ./rules/
@@ -31,6 +38,7 @@ set in `rules/`:
 |------|------|
 | `reverse_shell.yar` | `reverse_shell_indicators`: `bash -i`, `/dev/tcp/`, `pty.spawn`, `nc -e`, `mkfifo /tmp/` |
 | `meterpreter.yar` | `meterpreter_payload`: strings of Metasploit Meterpreter payloads |
+| `cryptominer.yar` | `cryptominer_indicators`: `stratum+tcp://`, `stratum+ssl://`, or two of XMRig's options and algorithms (`--donate-level`, `RandomX`, `cryptonight`) |
 | `packed_elf_dropper.yar` | `packed_elf_dropper`: UPX-packed ELF, common for dropped payloads |
 | `k3sec_test_marker.yar` | `k3sec_test_marker`: the string `K3SEC_YARA_TEST`, to prove the exec / file scan pipeline end to end |
 

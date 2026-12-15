@@ -9,12 +9,13 @@ use clap::{Args, Parser, Subcommand};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use k3sec_core::docker::{self, DockerResolver};
-use k3sec_core::{EventSource, OutputFormat, Printer, ScanRequest};
-use k3sec_engine::{DetectionEngine, EngineConfig};
+use k3sec_core::docker::{notify_new_containers, DockerResolver, Engine, EngineLogSource};
+use k3sec_core::{EventSource, OutputFormat, Printer, ScanRequest, Severity};
+use k3sec_engine::{DetectRules, DetectionEngine, EngineConfig};
 use k3sec_inventory::{check_root_access, ExecObservation, LangLimits, VulnWatcher};
 use k3sec_k8s::{
-    access, build_client, preflight, K8sEventSource, K8sLogSource, NodePodResolver, PodNotify,
+    access, build_client, preflight, AuditLogSource, K8sEventSource, K8sLogSource, NodePodResolver,
+    PodNotify,
 };
 use k3sec_probe::{EbpfSource, KindFilter, ProbeConfig, ProbeKind};
 
@@ -29,10 +30,15 @@ pub struct Cli {
     pub kubeconfig: Option<PathBuf>,
 
     /// A plain Docker host, no cluster: containers from the Docker daemon's
-    /// state ($DOCKER_DATA_ROOT, default /var/lib/docker). `watch` then
-    /// streams eBPF events only.
-    #[arg(long, global = true)]
+    /// state ($DOCKER_DATA_ROOT, else `data-root` of /etc/docker/daemon.json,
+    /// else /var/lib/docker).
+    #[arg(long, global = true, conflicts_with = "podman")]
     pub docker: bool,
+
+    /// A plain Podman host (rootful), no cluster: containers from its store
+    /// ($CONTAINERS_STORAGE_ROOT, else /var/lib/containers/storage).
+    #[arg(long, global = true)]
+    pub podman: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -96,6 +102,24 @@ pub struct WatchArgs {
     #[arg(long, value_name = "N")]
     pub scan_workers: Option<usize>,
 
+    /// Detection rules: a JSON file or a directory of `*.json` files, each
+    /// rule a CEL condition over the event that raises its severity, tags it
+    /// with MITRE ATT&CK ids or drops it. Reloaded when a file changes.
+    #[arg(long, value_name = "PATH")]
+    pub detect: Option<PathBuf>,
+
+    /// Only print events at least this severe (after --detect, which may
+    /// raise them): `warning` keeps what needs a look, without the stream of
+    /// execs and connects.
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    pub min_severity: Option<Severity>,
+
+    /// The API server's audit log (JSON lines), followed for attacks on the
+    /// cluster: exec into a pod, cluster-admin granted, privileged pods,
+    /// anonymous access… Read from its start with --rollback.
+    #[arg(long, value_name = "PATH")]
+    pub audit_log: Option<PathBuf>,
+
     /// Inventory + vulnerability-match each new pod image in the background,
     /// emitting `source: "vuln"` events (needs root). Existing pods only with
     /// --rollback. With --ebpf, exec'd binaries promote dormant packages.
@@ -112,20 +136,24 @@ pub struct WatchArgs {
 
 /// Entry point invoked by `main` after CLI parsing.
 pub async fn run(cli: Cli) -> Result<()> {
+    let engine = if cli.docker {
+        Some(Engine::docker())
+    } else {
+        cli.podman.then(Engine::podman)
+    };
     match cli.command {
-        Command::Watch(args) => watch(cli.kubeconfig, cli.docker, args).await,
-        Command::Inventory(args) => crate::vulns::inventory(cli.kubeconfig, cli.docker, args).await,
-        Command::Vulns(args) => crate::vulns::vulns(cli.kubeconfig, cli.docker, args).await,
+        Command::Watch(args) => watch(cli.kubeconfig, engine, args).await,
+        Command::Inventory(args) => crate::vulns::inventory(cli.kubeconfig, engine, args).await,
+        Command::Vulns(args) => crate::vulns::vulns(cli.kubeconfig, engine, args).await,
         Command::Serve => k3sec_agent::serve().await,
     }
 }
 
-async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Result<()> {
-    if docker {
-        anyhow::ensure!(args.ebpf, "--docker watches eBPF events only: add --ebpf");
+async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchArgs) -> Result<()> {
+    if engine.is_some() {
         anyhow::ensure!(
-            !args.logs && !args.vulns && !args.rollback,
-            "--logs, --vulns and --rollback need a cluster, not --docker"
+            args.ebpf || args.logs || args.vulns || args.audit_log.is_some(),
+            "--docker / --podman have no events of their own: add --ebpf, --logs, --vulns or --audit-log"
         );
     }
     if !args.kind.is_empty() && !args.ebpf {
@@ -133,6 +161,12 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
     }
     if args.rules.is_some() && !args.ebpf {
         tracing::warn!("--rules has no effect without --ebpf; scanning is driven by eBPF events");
+    }
+
+    // Like the YARA rules: a broken rule file refuses to start.
+    let mut detect = args.detect.as_deref().map(DetectRules::load).transpose()?;
+    if let Some(d) = &detect {
+        tracing::info!(rules = d.len(), "detection rules loaded");
     }
 
     // Established up-front so shutdown (and the pod resolver) share one signal.
@@ -166,12 +200,35 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
 
     let mut sources: Vec<Box<dyn EventSource>> = Vec::new();
     let mut vuln_slot = None;
-    if docker {
-        let resolver = Arc::new(DockerResolver::new(docker::data_root()));
-        let config = ProbeConfig {
-            kinds: KindFilter::new(args.kind.clone()),
-        };
-        sources.push(Box::new(EbpfSource::new(config, resolver, scan_tx)));
+    if let Some(engine) = &engine {
+        if args.ebpf {
+            let resolver = Arc::new(DockerResolver::new(engine.clone()));
+            let config = ProbeConfig {
+                kinds: KindFilter::new(args.kind.clone()),
+            };
+            sources.push(Box::new(EbpfSource::new(config, resolver, scan_tx)));
+        }
+        if args.logs {
+            sources.push(Box::new(EngineLogSource::new(engine.clone())));
+        }
+        // --vulns learns about new containers from the engine's state; with
+        // --rollback, about those already running too.
+        if let Some(client) = vuln_client {
+            let (ctx, crx) = mpsc::channel(256);
+            let (etx, erx) = mpsc::channel::<ExecObservation>(1024);
+            let watcher = VulnWatcher::new(
+                Some(std::sync::Arc::new(client)),
+                args.mlab.cache(),
+                LangLimits::default(),
+            );
+            vuln_slot = Some((watcher, crx, erx, etx));
+            tokio::spawn(notify_new_containers(
+                engine.clone(),
+                ctx,
+                args.rollback,
+                cancel.clone(),
+            ));
+        }
     } else {
         // Establish and validate the connection up-front so kubeconfig/RBAC errors
         // are reported clearly before any long-running watch starts.
@@ -235,6 +292,14 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
         }
     }
 
+    if let Some(path) = &args.audit_log {
+        sources.push(Box::new(AuditLogSource::new(
+            path.clone(),
+            args.namespace.clone(),
+            args.rollback,
+        )));
+    }
+
     tracing::info!(
         namespace = args.namespace.as_deref().unwrap_or("<all>"),
         logs = args.logs,
@@ -244,7 +309,7 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
         rollback = args.rollback,
         output = ?args.output,
         sources = sources.len(),
-        docker,
+        engine = engine.as_ref().map_or("kubernetes", Engine::name),
         "starting watch",
     );
 
@@ -255,10 +320,29 @@ async fn watch(kubeconfig: Option<PathBuf>, docker: bool, args: WatchArgs) -> Re
 
     // Exec events also feed --vulns reachability (best effort, never blocks).
     let exec_tx = vuln_slot.as_ref().map(|(_, _, _, etx)| etx.clone());
+    let min_severity = args.min_severity;
     let printer_handle = tokio::spawn(async move {
+        let mut checked = std::time::Instant::now();
         while let Some(event) = rx.recv().await {
             if let Some((etx, obs)) = exec_tx.as_ref().zip(ExecObservation::from_event(&event)) {
                 let _ = etx.try_send(obs);
+            }
+            let event = match detect.as_mut() {
+                Some(d) => {
+                    // shortcut: checked when events flow, a quiet node picks up an edit with its next event.
+                    if checked.elapsed() >= Duration::from_secs(2) {
+                        checked = std::time::Instant::now();
+                        d.reload_if_changed();
+                    }
+                    match d.apply(event) {
+                        Some(e) => e,
+                        None => continue,
+                    }
+                }
+                None => event,
+            };
+            if min_severity.is_some_and(|min| event.severity < min) {
+                continue;
             }
             printer.emit(&event);
         }

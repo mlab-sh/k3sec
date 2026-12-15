@@ -33,9 +33,16 @@ use crate::pipeline::{Deps, Pipeline, States};
 use crate::protocol::{self, ErrorBody, ErrorCode, HostMsg, ToolMsg, TOOL_PROTOCOL_VERSION};
 use crate::stream::Stream;
 
-/// Batches are cut at least this often.
-const BATCH_INTERVAL: Duration = Duration::from_secs(2);
-const HEARTBEAT: Duration = Duration::from_secs(60);
+/// Batches are cut at least this often; a critical event cuts one at once.
+/// Each batch is an envelope, a relay POST and an insert on the mlab side.
+const BATCH_INTERVAL: Duration = Duration::from_secs(10);
+/// A status unchanged (counters aside) is sent again this often: under mlab's
+/// 180 s "silent node" mark. A change is sent within `STATUS_CHECK`.
+const HEARTBEAT: Duration = Duration::from_secs(150);
+const STATUS_CHECK: Duration = Duration::from_secs(10);
+/// RBAC re-checked this often (a few API calls each): a grant or a revoke
+/// shows in `status` within it.
+const RBAC_CHECK: Duration = Duration::from_secs(60);
 /// Between the capture queue and the stream: the relay drops past this.
 const STREAM_QUEUE: usize = 8192;
 /// Frames waiting for stdout; events past this wait in the backlog.
@@ -149,7 +156,7 @@ pub fn serve_on(rt: &Handle, input: &mut dyn Read, output: Box<dyn Write + Send>
                 args,
                 blob_ok,
             } => {
-                let msg = match call(rt, &shared, &writer, &op, &args, blob_ok) {
+                let msg = match call(rt, &shared, &op, &args, blob_ok) {
                     Ok((body, blob_path)) => ToolMsg::Result {
                         id,
                         body,
@@ -203,6 +210,14 @@ async fn init(settings: ciborium::Value, work_dir: PathBuf, writer: Writer) -> R
         tracing::info!("config clamped: {reason}");
     }
     let effective = config::effective(&settings, clamped, &work_dir)?;
+    // Like `watch --detect`: broken rules refuse to start, with the reason.
+    let detect = settings
+        .detect
+        .as_deref()
+        .map(|p| k3sec_engine::DetectRules::load(Path::new(p)))
+        .transpose()
+        .context("detection rules (`detect` in [tools.k3sec.settings])")?;
+    let audit_log = settings.audit_log.clone().map(PathBuf::from);
 
     let boot_id = format!("b-{:016x}", rand_u64());
     let states: States = Arc::default();
@@ -229,6 +244,7 @@ async fn init(settings: ciborium::Value, work_dir: PathBuf, writer: Writer) -> R
         sink: capture_tx,
         inventories: inv_tx,
         states,
+        audit_log,
     };
     let dropped = Arc::new(AtomicU64::new(0));
     let (stream_tx, stream_rx) = mpsc::channel::<SecEvent>(STREAM_QUEUE);
@@ -238,6 +254,7 @@ async fn init(settings: ciborium::Value, work_dir: PathBuf, writer: Writer) -> R
         shared.clone(),
         writer.clone(),
         dropped,
+        detect,
     ));
     tokio::spawn(inventories(inv_rx, shared.clone(), writer.clone()));
     tokio::spawn(facts(client.clone(), shared.clone()));
@@ -347,30 +364,50 @@ async fn collector(
     shared: Shared,
     writer: Writer,
     dropped: Arc<AtomicU64>,
+    mut detect: Option<k3sec_engine::DetectRules>,
 ) {
     let hasher = Arc::new(Mutex::new(ExecHasher::default()));
     let mut tick = tokio::time::interval(BATCH_INTERVAL);
+    let mut checked = std::time::Instant::now();
     loop {
+        if let Some(d) = detect
+            .as_mut()
+            .filter(|_| checked.elapsed() >= Duration::from_secs(2))
+        {
+            checked = std::time::Instant::now();
+            d.reload_if_changed();
+        }
         let batches = tokio::select! {
             ev = rx.recv() => {
-                let Some(mut ev) = ev else { return };
-                let (keep, execs) = {
+                let Some(ev) = ev else { return };
+                let execs = {
                     let Ok(s) = shared.lock() else { return };
-                    (keeps(&s.effective, &ev), s.pipeline.as_ref().and_then(|p| p.execs.clone()))
+                    s.pipeline.as_ref().and_then(|p| p.execs.clone())
                 };
-                if let Some(obs) = ExecObservation::from_event(&ev) {
-                    if let Some(tx) = execs {
-                        let _ = tx.try_send(obs.clone());
-                    }
-                    if keep {
-                        let h = hasher.clone();
-                        let digest = tokio::task::spawn_blocking(move || h.lock().ok()?.of_pid(obs.pid))
-                            .await
-                            .ok()
-                            .flatten();
-                        if let Some(d) = digest {
-                            ev.metadata.insert("sha256".into(), d);
-                        }
+                // The inventory sees every exec, whatever the rules drop.
+                let obs = ExecObservation::from_event(&ev);
+                if let (Some(obs), Some(tx)) = (&obs, execs) {
+                    let _ = tx.try_send(obs.clone());
+                }
+                let Some(mut ev) = (match &detect {
+                    Some(d) => d.apply(ev),
+                    None => Some(ev),
+                }) else {
+                    continue;
+                };
+                // After the rules, which may raise the severity.
+                let keep = {
+                    let Ok(s) = shared.lock() else { return };
+                    keeps(&s.effective, &ev)
+                };
+                if let Some(obs) = obs.filter(|_| keep) {
+                    let h = hasher.clone();
+                    let digest = tokio::task::spawn_blocking(move || h.lock().ok()?.of_pid(obs.pid))
+                        .await
+                        .ok()
+                        .flatten();
+                    if let Some(d) = digest {
+                        ev.metadata.insert("sha256".into(), d);
                     }
                 }
                 if !keep {
@@ -414,18 +451,111 @@ fn keeps(eff: &Effective, ev: &SecEvent) -> bool {
 }
 
 async fn inventories(mut rx: mpsc::Receiver<ImageInventory>, shared: Shared, writer: Writer) {
-    while let Some(inv) = rx.recv().await {
-        let ready = api::InventoryReady {
-            digest: inv.key().to_string(),
-            image: inv.image.clone(),
-            packages: inv.packages.len() as u32,
-            loaded: inv.count(k3sec_inventory::Reachability::Loaded) as u32,
+    let mut announcer = Announcer::default();
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    loop {
+        let keys = tokio::select! {
+            inv = rx.recv() => {
+                let Some(mut inv) = inv else { return };
+                let key = inv.key().to_string();
+                let Ok(mut s) = shared.lock() else { return };
+                // Rescanned the same (a `configure` restarts the watcher):
+                // mlab has it. The containers seen now are kept either way.
+                let changed = carry_over(&mut inv, s.inventories.get(&key));
+                s.inventories.insert(key.clone(), inv);
+                match changed && announcer.changed(&key, std::time::Instant::now()) {
+                    true => vec![key],
+                    false => continue,
+                }
+            }
+            _ = tick.tick() => announcer.due(std::time::Instant::now()),
         };
-        if let Ok(mut s) = shared.lock() {
-            s.inventories.insert(inv.key().to_string(), inv);
+        for key in keys {
+            let ready = shared.lock().ok().and_then(|s| {
+                s.inventories.get(&key).map(|inv| api::InventoryReady {
+                    digest: key.clone(),
+                    image: inv.image.clone(),
+                    packages: inv.packages.len() as u32,
+                    loaded: inv.count(k3sec_inventory::Reachability::Loaded) as u32,
+                })
+            });
+            if let Some(ready) = ready {
+                writer.event(api::event::INVENTORY_READY, &ready);
+            }
         }
-        writer.event(api::event::INVENTORY_READY, &ready);
     }
+}
+
+/// An image announced again within this of its last announce waits for the
+/// end of it: the dormant → loaded promotions of a starting pod come in a
+/// burst, and each announce makes mlab fetch the whole inventory.
+const REANNOUNCE: Duration = Duration::from_secs(120);
+
+/// When each image was last announced, and those changed since.
+#[derive(Default)]
+struct Announcer {
+    sent: std::collections::HashMap<String, std::time::Instant>,
+    due: std::collections::BTreeSet<String>,
+}
+
+impl Announcer {
+    /// `key` changed: true when it is announced now, else it waits.
+    fn changed(&mut self, key: &str, now: std::time::Instant) -> bool {
+        if self
+            .sent
+            .get(key)
+            .is_some_and(|at| now.duration_since(*at) < REANNOUNCE)
+        {
+            self.due.insert(key.to_string());
+            return false;
+        }
+        self.sent.insert(key.to_string(), now);
+        true
+    }
+
+    /// The waiting images whose window is over, marked announced.
+    fn due(&mut self, now: std::time::Instant) -> Vec<String> {
+        let ready: Vec<String> = self
+            .due
+            .iter()
+            .filter(|k| {
+                self.sent
+                    .get(*k)
+                    .is_none_or(|at| now.duration_since(*at) >= REANNOUNCE)
+            })
+            .cloned()
+            .collect();
+        for k in &ready {
+            self.due.remove(k);
+            self.sent.insert(k.clone(), now);
+        }
+        ready
+    }
+}
+
+/// Keep what an earlier inventory of the same image knew to be loaded (a
+/// restarted watcher starts all dormant again), and say whether the result
+/// differs from it in its packages or their reachability.
+fn carry_over(inv: &mut ImageInventory, cached: Option<&ImageInventory>) -> bool {
+    use k3sec_inventory::Reachability;
+    let Some(cached) = cached else { return true };
+    let loaded: std::collections::HashSet<&str> = cached
+        .packages
+        .iter()
+        .filter(|p| p.reachability == Reachability::Loaded)
+        .map(|p| p.purl.as_str())
+        .collect();
+    for p in &mut inv.packages {
+        if loaded.contains(p.purl.as_str()) {
+            p.reachability = Reachability::Loaded;
+        }
+    }
+    inv.packages.len() != cached.packages.len()
+        || inv
+            .packages
+            .iter()
+            .zip(&cached.packages)
+            .any(|(a, b)| a.purl != b.purl || a.reachability != b.reachability)
 }
 
 /// Cluster id and node versions, fetched once at start (best effort).
@@ -445,16 +575,36 @@ async fn facts(client: Client, shared: Shared) {
 async fn heartbeat(client: Client, shared: Shared, writer: Writer) {
     // The first one after the start-up facts (cluster id, node versions).
     tokio::time::sleep(Duration::from_secs(10)).await;
-    let mut tick = tokio::time::interval(HEARTBEAT);
+    let mut tick = tokio::time::interval(STATUS_CHECK);
+    let mut last: Option<(api::Status, std::time::Instant)> = None;
+    let mut rbac_at = std::time::Instant::now();
     loop {
         tick.tick().await;
         // RBAC can be granted or revoked while running.
-        check_access(&client, &shared).await;
+        if rbac_at.elapsed() >= RBAC_CHECK {
+            rbac_at = std::time::Instant::now();
+            check_access(&client, &shared).await;
+        }
         let Some(st) = shared.lock().ok().map(|s| status(&s)) else {
             return;
         };
+        let now = std::time::Instant::now();
+        if last.as_ref().is_some_and(|(prev, at)| {
+            now.duration_since(*at) < HEARTBEAT && same_but_tallies(prev, &st)
+        }) {
+            continue;
+        }
         writer.event(api::event::STATUS, &st);
+        last = Some((st, now));
     }
+}
+
+/// Equal but for the tallies, which move with every event and image: they
+/// ride along with the next heartbeat.
+fn same_but_tallies(a: &api::Status, b: &api::Status) -> bool {
+    let mut b = b.clone();
+    (b.counters, b.images) = (a.counters, a.images);
+    *a == b
 }
 
 fn status(s: &State) -> api::Status {
@@ -466,7 +616,11 @@ fn status(s: &State) -> api::Status {
         node: s.node.clone(),
         cluster_id: s.cluster_id.clone(),
         node_versions: s.node_versions.as_ref().map(convert::node_versions),
-        config: s.effective.config.clone(),
+        // Remote rules (up to 1 MiB) stay out: mlab has them, it pushed them.
+        config: api::Config {
+            rules_source: None,
+            ..s.effective.config.clone()
+        },
         allow: s.settings.allow(),
         allowed_namespaces: s.settings.namespaces.clone(),
         rulesets: s.settings.rulesets().into_iter().map(|(n, _)| n).collect(),
@@ -504,7 +658,6 @@ fn internal(e: impl std::fmt::Display) -> ErrorBody {
 fn call(
     rt: &Handle,
     shared: &Shared,
-    writer: &Writer,
     op_name: &str,
     raw: &[u8],
     blob_ok: bool,
@@ -540,7 +693,7 @@ fn call(
                 .clone()
                 .ok_or_else(|| internal("not initialized"))?;
             rt.block_on(restart(shared, &deps));
-            writer.event(api::event::STATUS, &status(&*lock()?));
+            // The heartbeat sends the new status within `STATUS_CHECK`.
             reply(&api::Configured {
                 config: clamped,
                 clamped: cut,
@@ -646,6 +799,69 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn promotions_are_announced_once_per_window() {
+        let mut a = Announcer::default();
+        let t0 = std::time::Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        assert!(a.changed("img", t0), "first: at once");
+        assert!(!a.changed("img", at(5)) && !a.changed("img", at(9)));
+        assert!(a.changed("other", at(9)), "another image is not held");
+        assert!(a.due(at(60)).is_empty());
+        assert_eq!(a.due(at(120)), ["img"], "both held changes in one");
+        assert!(a.due(at(130)).is_empty());
+        assert!(!a.changed("img", at(200)), "within the window of the flush");
+        assert!(a.changed("img", at(240)));
+    }
+
+    #[test]
+    fn rescan_keeps_loaded_and_is_not_announced_again() {
+        use k3sec_inventory::{Package, PackageKind, Reachability};
+        let pkg = |name: &str, r| {
+            let mut p = Package::new(
+                name,
+                "1",
+                PackageKind::Os,
+                format!("pkg:deb/debian/{name}@1"),
+            );
+            p.reachability = r;
+            p
+        };
+        let inv = |pkgs| ImageInventory {
+            image: "nginx".into(),
+            digest: Some("sha256:x".into()),
+            os: None,
+            containers: vec![],
+            packages: pkgs,
+            mapped_files: 0,
+            warnings: vec![],
+        };
+        let cached = inv(vec![
+            pkg("a", Reachability::Loaded),
+            pkg("b", Reachability::Dormant),
+        ]);
+        assert!(carry_over(&mut inv(vec![]), None), "first sight");
+
+        let mut rescan = inv(vec![
+            pkg("a", Reachability::Dormant),
+            pkg("b", Reachability::Dormant),
+        ]);
+        assert!(!carry_over(&mut rescan, Some(&cached)));
+        assert_eq!(rescan.packages[0].reachability, Reachability::Loaded);
+
+        let mut promoted = inv(vec![
+            pkg("a", Reachability::Dormant),
+            pkg("b", Reachability::Loaded),
+        ]);
+        assert!(carry_over(&mut promoted, Some(&cached)));
+        let mut grown = inv(vec![
+            pkg("a", Reachability::Loaded),
+            pkg("b", Reachability::Dormant),
+            pkg("c", Reachability::Dormant),
+        ]);
+        assert!(carry_over(&mut grown, Some(&cached)));
     }
 
     fn frames(sink: &Sink) -> Vec<ToolMsg> {

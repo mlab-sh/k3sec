@@ -1,10 +1,12 @@
 //! OS package databases (dpkg, apk, rpm) → [`Package`]s with purls,
 //! vulnerability coordinates and file lists.
 
+pub mod alpm;
 pub mod apk;
 pub mod dpkg;
 #[cfg(feature = "rpm")]
 pub mod rpm;
+pub mod runtimes;
 
 use crate::model::{Coordinate, Package, PackageKind};
 use crate::os::OsRelease;
@@ -33,6 +35,7 @@ pub enum PkgDb {
     Dpkg,
     Apk,
     Rpm,
+    Alpm,
 }
 
 /// Read the image's OS packages. Returns the db kind found (if any) and
@@ -43,6 +46,8 @@ pub fn read(fs: &Rootfs, os: Option<&OsRelease>) -> (Vec<Package>, Vec<String>) 
         Some((PkgDb::Dpkg, p))
     } else if let Some(p) = apk::read(fs) {
         Some((PkgDb::Apk, p))
+    } else if let Some(p) = alpm::read(fs) {
+        Some((PkgDb::Alpm, p))
     } else {
         read_rpm(fs, &mut warnings).map(|p| (PkgDb::Rpm, p))
     };
@@ -54,6 +59,12 @@ pub fn read(fs: &Rootfs, os: Option<&OsRelease>) -> (Vec<Package>, Vec<String>) 
     if ecosystem.is_none() {
         warnings.push(format!(
             "distro `{}` is not covered by vulnerability matching: OS packages listed, not matched",
+            os.purl_distro()
+        ));
+    }
+    if let Some(feed) = os.borrowed_feed() {
+        warnings.push(format!(
+            "distro `{}` has no advisory feed of its own: OS packages matched against {feed} advisories",
             os.purl_distro()
         ));
     }
@@ -77,7 +88,16 @@ fn read_rpm(fs: &Rootfs, warnings: &mut Vec<String>) -> Option<Vec<OsPackage>> {
 
 #[cfg(not(feature = "rpm"))]
 fn read_rpm(fs: &Rootfs, warnings: &mut Vec<String>) -> Option<Vec<OsPackage>> {
-    if fs.exists("/var/lib/rpm/rpmdb.sqlite") || fs.exists("/var/lib/rpm/Packages") {
+    if [
+        "/var/lib/rpm/rpmdb.sqlite",
+        "/usr/lib/sysimage/rpm/rpmdb.sqlite",
+        "/var/lib/rpm/Packages",
+        "/var/lib/rpm/Packages.db",
+        "/usr/lib/sysimage/rpm/Packages.db",
+    ]
+    .iter()
+    .any(|p| fs.exists(p))
+    {
         warnings.push(
             "rpm-based image: OS packages not inventoried (build k3sec with `--features rpm`)"
                 .to_string(),
@@ -86,11 +106,48 @@ fn read_rpm(fs: &Rootfs, warnings: &mut Vec<String>) -> Option<Vec<OsPackage>> {
     None
 }
 
+/// An image with no package database but a BusyBox userland (the official
+/// Prometheus, Alertmanager images): BusyBox itself, matched by CPE, its
+/// version read from the banner the binary embeds.
+pub fn busybox(fs: &Rootfs) -> Option<Package> {
+    const PATH: &str = "/bin/busybox";
+    let bin = fs.read_limited(PATH, 8 * 1024 * 1024).ok()?;
+    let at = bin.windows(9).position(|w| w == b"BusyBox v")? + 9;
+    let version: String = bin[at..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit() || **b == b'.')
+        .map(|&b| b as char)
+        .collect();
+    let version = version.trim_end_matches('.');
+    if !version.contains('.') {
+        return None;
+    }
+    let mut p = Package::new(
+        "busybox",
+        version,
+        PackageKind::Os,
+        purl::build("generic", None, "busybox", version, &[]),
+    );
+    p.coordinate = Some(Coordinate::Cpe {
+        cpe: format!("cpe:2.3:a:busybox:busybox:{version}:*:*:*:*:*:*:*"),
+    });
+    p.files = vec![PATH.into()];
+    Some(p)
+}
+
+/// `linux-libc-dev` (Debian, Ubuntu), `linux-headers` (Alpine),
+/// `kernel-headers` (rpm): header files, never loaded, carrying every kernel CVE.
+pub fn is_kernel_headers(name: &str) -> bool {
+    matches!(name, "linux-libc-dev" | "linux-headers" | "kernel-headers")
+        || name.starts_with("linux-headers-")
+}
+
 fn to_package(db: PkgDb, os: &OsRelease, ecosystem: Option<&str>, p: OsPackage) -> Package {
     let ty = match db {
         PkgDb::Dpkg => "deb",
         PkgDb::Apk => "apk",
         PkgDb::Rpm => "rpm",
+        PkgDb::Alpm => "alpm",
     };
     let mut quals = vec![("arch", p.arch.clone())];
     // rpm: epoch moves out of the purl version into its own qualifier.
@@ -119,7 +176,11 @@ fn to_package(db: PkgDb, os: &OsRelease, ecosystem: Option<&str>, p: OsPackage) 
         .source_version
         .clone()
         .unwrap_or_else(|| p.version.clone());
-    pkg.coordinate = ecosystem.map(|e| Coordinate::eco(e, &match_name, &match_version));
+    // Kernel headers describe the kernel the image was built against, not the
+    // one running (the node's, `--match-kernel`): their kernel CVEs are noise.
+    pkg.coordinate = ecosystem
+        .filter(|_| !is_kernel_headers(&p.name))
+        .map(|e| Coordinate::eco(e, &match_name, &match_version));
     pkg.source = p.source.filter(|s| *s != p.name);
     pkg.files = p.files;
     pkg
@@ -128,6 +189,49 @@ fn to_package(db: PkgDb, os: &OsRelease, ecosystem: Option<&str>, p: OsPackage) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busybox_version_from_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        let mut bin = vec![0x7f, b'E', b'L', b'F', 0, 0];
+        bin.extend(b"BusyBox v1.36.1 (2024-06-12 11:52:11 UTC) multi-call binary.\0");
+        std::fs::write(dir.path().join("bin/busybox"), &bin).unwrap();
+        let p = busybox(&Rootfs::new(dir.path())).unwrap();
+        assert_eq!(p.version, "1.36.1");
+        assert_eq!(
+            p.coordinate,
+            Some(Coordinate::Cpe {
+                cpe: "cpe:2.3:a:busybox:busybox:1.36.1:*:*:*:*:*:*:*".into()
+            })
+        );
+        assert_eq!(p.files, ["/bin/busybox"]);
+
+        std::fs::write(dir.path().join("bin/busybox"), b"no banner here").unwrap();
+        assert!(busybox(&Rootfs::new(dir.path())).is_none());
+    }
+
+    #[test]
+    fn kernel_headers_are_listed_not_matched() {
+        let os = OsRelease::parse("ID=debian\nVERSION_ID=\"12\"\n");
+        let headers = to_package(
+            PkgDb::Dpkg,
+            &os,
+            os.ecosystem().as_deref(),
+            OsPackage {
+                name: "linux-libc-dev".into(),
+                version: "6.1.158-1".into(),
+                arch: "amd64".into(),
+                source: Some("linux".into()),
+                source_version: None,
+                files: vec!["/usr/include/linux/bpf.h".into()],
+            },
+        );
+        assert_eq!(headers.coordinate, None);
+        assert!(headers.purl.starts_with("pkg:deb/debian/linux-libc-dev@"));
+        assert!(is_kernel_headers("kernel-headers") && is_kernel_headers("linux-headers-6.8.0-45"));
+        assert!(!is_kernel_headers("linux-image-amd64") && !is_kernel_headers("libc6"));
+    }
 
     #[test]
     fn deb_purl_and_source_coordinate() {

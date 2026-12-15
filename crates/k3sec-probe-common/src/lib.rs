@@ -17,6 +17,28 @@ pub mod kind {
     pub const EXEC: u32 = 0;
     pub const CONNECT: u32 = 1;
     pub const FILE_WRITE: u32 = 2;
+    pub const EXIT: u32 = 3;
+    pub const SECRET_READ: u32 = 4;
+    /// Connect to a Unix socket (`filename` = its path).
+    pub const UNIX_CONNECT: u32 = 5;
+    /// A new mount (`aux` = filesystem type).
+    pub const MOUNT: u32 = 6;
+    /// A non-root process's credentials change (`uid` = the old one).
+    pub const CREDS: u32 = 7;
+    /// A socket starts listening (`dport` = the local port, `daddr` = its address).
+    pub const LISTEN: u32 = 8;
+    /// An inbound connection accepted (`daddr`/`dport` = the peer, `aux` = the local port, BE u16).
+    pub const ACCEPT: u32 = 9;
+    /// A DNS query sent (`daddr`/`dport` = the server, `filename` = the raw question).
+    pub const DNS: u32 = 10;
+    /// A UDP datagram sent, DNS aside (`daddr`/`dport` = the destination).
+    pub const UDP: u32 = 11;
+}
+
+/// Slots of the `FLAGS` map userspace sets.
+pub mod flag {
+    /// Report every UDP datagram, not only DNS (`--kind udp`).
+    pub const UDP: u32 = 0;
 }
 
 /// Address family values (as in `<sys/socket.h>`), for `Event::af`.
@@ -30,7 +52,9 @@ pub mod af {
 /// Field relevance by `kind`:
 /// * `exec`: `comm`, `filename` (the executed binary), pid/uid/cgroup.
 /// * `connect`: `daddr`, `dport`, `af`, pid/uid/cgroup.
-/// * `file_write`: `filename` (the opened path), pid/uid/cgroup.
+/// * `file_write`, `secret_read`: `filename` (the opened path), pid/uid/cgroup.
+/// * `unix_connect`: `filename` (the socket path).
+/// * `mount`: `aux` (the filesystem type).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Event {
@@ -51,7 +75,13 @@ pub struct Event {
     pub dport: u16,
     /// Address family (see [`af`]).
     pub af: u16,
+    pub _pad2: u32,
+    /// A second NUL-padded string some kinds carry (a mount's filesystem type).
+    pub aux: [u8; AUX_LEN],
 }
+
+/// Length of [`Event::aux`].
+pub const AUX_LEN: usize = 32;
 
 impl Event {
     /// An all-zero event (BPF side fills fields in place).
@@ -67,6 +97,8 @@ impl Event {
             daddr: [0; 16],
             dport: 0,
             af: 0,
+            _pad2: 0,
+            aux: [0; AUX_LEN],
         }
     }
 

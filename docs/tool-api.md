@@ -35,7 +35,7 @@ The agent's local policy may restrict them (`[tools.k3sec] allowed_ops`).
 | `name` | Body | When |
 |---|---|---|
 | `batch` | `Batch` | runtime events, in order |
-| `status` | `Status` | every minute, and when the config or a source changes |
+| `status` | `Status` | within 10 s of a change (config, a source, versions), else every 150 s; `config.rules_source` is left out |
 | `inventory_ready` | `InventoryReady {digest, image, packages, loaded}` | an image was (re)inventoried; fetch it with `inventory` / `sbom` |
 
 Agent events are best effort (mlab-agent `docs/protocol.md` §6.4). The
@@ -66,7 +66,7 @@ The same fields as k3sec's NDJSON output, `timestamp` in Unix milliseconds:
 |---|---|---|
 | `source` | `k8s-event` \| `k8s-log` \| `ebpf` \| `yara` \| `vuln` | |
 | `timestamp` | int | Unix ms, UTC |
-| `kind` | text | `exec`, `connect`, `file_write`, `detection`, `vulnerability`, `vuln_summary`, `log`, or a k8s event reason |
+| `kind` | text | eBPF: `exec`, `connect`, `file_write`, `exit`, `secret_read`, `escape`, `privesc`, `listen`, `accept`, `dns`, `udp`; `detection`, `audit`, `vulnerability`, `vuln_summary`, `log`, or a k8s event reason |
 | `severity` | `info` \| `normal` \| `warning` \| `error` \| `critical` | ordered |
 | `namespace` | text? | |
 | `object` | text? | `pod/<name>`, `<pod>/<container>`, ... |
@@ -80,14 +80,21 @@ The same fields as k3sec's NDJSON output, `timestamp` in Unix milliseconds:
 |---|---|
 | `k8s-event` | `type`, `reason`, `component`, `count`, `host` |
 | `k8s-log` | `pod`, `container` |
-| `ebpf` (all) | `pid`, `uid`, `comm`, `container_id` (12 hex), `pod`, `container` |
+| `ebpf` (all) | `pid`, `uid`, `comm`; per kind `drift`, `exec_anomaly`, `ancestry`, `ppid`, `mitre`, `repeats`, `cryptominer` |
 | `ebpf` `exec` | + `sha256` of the executed binary, when it could be read (for hash reputation on the mlab side) |
-| `yara` `detection` | `rules`, `rule_namespace`, `tags`, `artifact`, `trigger`, `pid`, `comm`, `pod`, `container` |
+| `yara` `detection` | `rules`, `rule_namespace`, `tags`, `artifact`, `trigger`, `pid`, `comm` |
 | `vuln` `vulnerability` | `cve`, `package`, `version`, `purl`, `vuln_severity`, `cvss`, `kev`, `fixed`, `reachability`, `image`, `digest`, `pod`, `container` |
 | `vuln` `vuln_summary` | `vulns`, `loaded`, `kev_loaded`, `packages`, `unscanned`, `error`, `image`, `digest`, `pod`, `container` |
 
-`ebpf` `connect` payloads carry `dest` (`ip:port`), for IP enrichment on the
-mlab side. In agent mode `vuln` events are not produced by the tool: matching
+`pod` and `container` are left out of `metadata` when they are the event's
+`object` (`<pod>/<container>`), and the payload carries only what the event
+does not say elsewhere: for `ebpf`, the full `container_id` and `path`
+(exec, file_write, secret_read), `dest` (connect, `ip:port`, for IP
+enrichment on the mlab side), `addr` (listen, accept, udp), `server` and
+`query` (dns), `technique` (escape), `old_uid` (privesc); for `yara`,
+`matches`; for `k8s-event`, its `involvedObject` (`kind`, `name`, `namespace`,
+`fieldPath`). An Event object updated again (its `count` going up) is sent
+once per 5 minutes, with the count of the moment. In agent mode `vuln` events are not produced by the tool: matching
 happens in mlab from the inventory (below).
 
 ## Config and the local policy
@@ -112,15 +119,22 @@ rulesets = ["/usr/share/k3sec/rules"]   # offered to mlab by name: "rules"
 allow_remote_rules = false      # accept YARA source sent by mlab
 node = "node-1"                 # else $NODE_NAME
 kubeconfig = "/etc/rancher/k3s/k3s.yaml"   # else in-cluster
+detect = "/etc/k3sec/detect"    # detection rules (JSON, CEL), applied before sending; reloaded on change
+audit_log = "/var/log/k3s-audit.log"   # control-plane nodes: API server audit detections (kind `audit`)
 backlog_events = 50000
 ```
+
+`detect` and `audit_log` are paths on the node, the host admin's to set:
+mlab cannot turn them on. Rules that fail to load refuse the start
+(`init_failed`, with the reason). See the wiki's [eBPF probe](../wiki/eBPF-Probe.md#detection-rules---detect)
+and [audit log](../wiki/Audit-Log.md) pages.
 
 `Config`:
 
 | Field | |
 |---|---|
 | `sources {k8s_events, logs, ebpf, rules, vulns}` | each also needs `allow_<source>`; `rules` needs `ebpf` |
-| `kinds` | eBPF kinds; empty = all |
+| `kinds` | eBPF kinds; empty = all but the opt-in `exit`, `accept`, `udp` |
 | `namespaces` | empty = every allowed namespace; outside `settings.namespaces` is cut |
 | `min_severity` | events below are not sent |
 | `ruleset` | a name from `settings.rulesets` (its last path component, `.yar` dropped) |
@@ -198,4 +212,4 @@ A source without the RBAC it needs is `failed` with `error: "forbidden for
 <identity>: <verb> <resource> (<scope>), …"`: it monitors nothing. `ebpf`
 without pods stays `running` with `error: "degraded: forbidden for …"`
 (events not attributed to pods). RBAC is checked at start, on `configure` and
-every heartbeat: a source goes back to `running` once granted.
+every minute: a source goes back to `running` once granted.

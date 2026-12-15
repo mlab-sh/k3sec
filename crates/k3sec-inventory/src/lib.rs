@@ -13,6 +13,7 @@
 //! [`PodContainer`]: k3sec_core::PodContainer
 
 pub mod cache;
+pub mod cvss;
 pub mod events;
 pub mod inventory;
 pub mod lang;
@@ -26,6 +27,7 @@ pub mod reach;
 pub mod render;
 pub mod rootfs;
 pub mod sbom;
+pub mod vex;
 pub mod vuln;
 pub mod watch;
 pub mod wire;

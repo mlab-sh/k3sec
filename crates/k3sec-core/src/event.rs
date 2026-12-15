@@ -38,13 +38,17 @@ pub enum Source {
     Yara,
     /// A runtime-aware vulnerability finding from the inventory + matching.
     Vuln,
+    /// A detection on the API server's audit log (`--audit-log`).
+    K8sAudit,
 }
 
 /// Normalized severity, comparable across sources.
 ///
 /// Kubernetes only distinguishes `Normal`/`Warning`; the extra levels exist so
 /// log lines and future eBPF alerts map onto the same scale.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
