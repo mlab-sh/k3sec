@@ -86,8 +86,28 @@ pub fn finding_event(inv: &ImageInventory, f: &Finding) -> SecEvent {
         .build()
 }
 
-/// One `kind: "vuln_summary"` event per image.
-pub fn summary_event(inv: &ImageInventory, v: &ImageVulns) -> SecEvent {
+/// The image as a person reads it: a digest-only reference (OpenShift pins
+/// them) shortened, with the pod it runs in.
+fn display_name(inv: &ImageInventory) -> String {
+    match inv.image.split_once("@sha256:") {
+        Some((repo, digest)) => {
+            let short = &digest[..digest.len().min(12)];
+            match inv.containers.first() {
+                Some(c) => format!("{repo}@sha256:{short} ({}/{})", c.namespace, c.pod),
+                None => format!("{repo}@sha256:{short}"),
+            }
+        }
+        None => inv.image.clone(),
+    }
+}
+
+/// One `kind: "vuln_summary"` event per image. `retry_in`: when a failed
+/// match is tried again (watch).
+pub fn summary_event(
+    inv: &ImageInventory,
+    v: &ImageVulns,
+    retry_in: Option<std::time::Duration>,
+) -> SecEvent {
     let loaded: Vec<&Finding> = v
         .findings
         .iter()
@@ -99,19 +119,41 @@ pub fn summary_event(inv: &ImageInventory, v: &ImageVulns) -> SecEvent {
         .map(|f| event_severity(f))
         .max()
         .unwrap_or(Severity::Info);
-    let message = match &v.error {
-        Some(e) => format!(
-            "{}: inventoried, vulnerability matching unavailable ({e})",
-            inv.image
+    let name = display_name(inv);
+    let (severity, mut message) = match &v.error {
+        // Not checked is not clean: never as quiet as a result.
+        Some(e) => (
+            severity.max(Severity::Warning),
+            format!(
+                "{name}: NOT checked for vulnerabilities, {} packages inventoried ({e}){}",
+                inv.packages.len(),
+                match retry_in {
+                    Some(d) => format!("; retried in {} min", d.as_secs().div_ceil(60)),
+                    None => String::new(),
+                }
+            ),
         ),
-        None => format!(
-            "{}: {} vulns, {} loaded ({kev} KEV loaded), {} packages",
-            inv.image,
-            v.findings.len(),
-            loaded.len(),
-            inv.packages.len()
-        ),
+        None => {
+            let kev = if kev > 0 {
+                format!(", {kev} known exploited")
+            } else {
+                String::new()
+            };
+            (
+                severity,
+                format!(
+                    "{name}: {} vulns ({} in running code{kev}), {} packages",
+                    v.findings.len(),
+                    loaded.len(),
+                    inv.packages.len()
+                ),
+            )
+        }
     };
+    if let Some(w) = inv.os.as_ref().and_then(|os| os.no_feed_warning()) {
+        message.push_str("; ");
+        message.push_str(&w);
+    }
     let b = SecEvent::builder(Source::Vuln, chrono::Utc::now())
         .kind("vuln_summary")
         .severity(severity)
@@ -206,9 +248,32 @@ mod tests {
                 findings: vec![finding],
                 ..Default::default()
             },
+            None,
         );
         assert_eq!(sum.kind, "vuln_summary");
         assert_eq!(sum.severity, Severity::Critical);
         assert_eq!(sum.metadata["kev_loaded"], "1");
+        assert!(
+            sum.message
+                .contains("1 vulns (1 in running code, 1 known exploited)"),
+            "{}",
+            sum.message
+        );
+
+        let failed = ImageVulns {
+            error: Some("rate limited".into()),
+            ..Default::default()
+        };
+        let sum = summary_event(&inv, &failed, Some(std::time::Duration::from_secs(300)));
+        assert_eq!(sum.severity, Severity::Warning);
+        assert!(
+            sum.message.contains("NOT checked") && sum.message.ends_with("retried in 5 min"),
+            "{}",
+            sum.message
+        );
+
+        let mut pinned = inv.clone();
+        pinned.image = format!("quay.io/okd/scos-content@sha256:{}", "a".repeat(64));
+        assert!(display_name(&pinned).starts_with("quay.io/okd/scos-content@sha256:aaaaaaaaaaaa ("));
     }
 }

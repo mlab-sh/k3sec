@@ -26,7 +26,7 @@ sudo k3sec watch --vulns -o json | jq 'select(.source=="vuln")'
 14:44:53  NORMAL  demo/pod/python  Successfully pulled image "python:3.12-slim" in 4.576s (4.576s including waiting). Image size: 43284989 bytes.
 14:44:53  NORMAL  demo/pod/python  Created container: python
 14:44:53  NORMAL  demo/pod/python  Started container python
-14:44:58  CRIT    demo/python/python  docker.io/library/python:3.12-slim: 164 vulns, 46 loaded (0 KEV loaded), 87 packages
+14:44:58  CRIT    demo/python/python  docker.io/library/python:3.12-slim: 164 vulns (46 in running code), 87 packages
 14:44:58  CRIT    demo/python/python  CVE-2019-1010022 in libc-bin 2.41-12+deb13u4 (loaded, CVSS 9.8)
 14:44:58  CRIT    demo/python/python  CVE-2019-1010022 in libc6 2.41-12+deb13u4 (loaded, CVSS 9.8)
 14:44:58  ERROR   demo/python/python  CVE-2026-19499 in libc-bin 2.41-12+deb13u4 (loaded, CVSS 7.7)
@@ -40,14 +40,14 @@ digest (69 CVEs to enrich, stderr: `INFO enriching CVEs (CVSS, KEV) cves=69`).
 With the nginx image, the loaded KEV is its own critical event:
 
 ```text
-13:54:56  CRIT    demo/nginx-75b7c5fd7b-dhmqv/nginx  docker.io/library/nginx:1.25.3: 829 vulns, 104 loaded (1 KEV loaded), 149 packages
+13:54:56  CRIT    demo/nginx-75b7c5fd7b-dhmqv/nginx  docker.io/library/nginx:1.25.3: 829 vulns (104 in running code, 1 known exploited), 149 packages
 13:54:56  CRIT    demo/nginx-75b7c5fd7b-dhmqv/nginx  CVE-2023-44487 in nginx 1.25.3-1~bookworm (loaded, KEV, CVSS 7.5)
 ```
 
 A Go image with nothing loaded from OS packages (`caddy:2.7.6`, `-o json`):
 
 ```json
-{"source":"vuln","kind":"vuln_summary","severity":"info","namespace":"demo","object":"caddy/caddy","message":"docker.io/library/caddy:2.7.6: 210 vulns, 0 loaded (0 KEV loaded), 147 packages", "...": "..."}
+{"source":"vuln","kind":"vuln_summary","severity":"info","namespace":"demo","object":"caddy/caddy","message":"docker.io/library/caddy:2.7.6: 210 vulns (0 in running code), 147 packages", "...": "..."}
 ```
 
 The 210 are in the Alpine base (dormant) and in Go modules of the static

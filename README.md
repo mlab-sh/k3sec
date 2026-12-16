@@ -30,7 +30,7 @@ code that is **actually running**:
 
 ```text
 $ sudo k3sec vulns
-11507 vulns, 335 loaded (1 KEV loaded) across 7 images
+11507 vulns, 335 loaded (1 known exploited) across 7 images
 
 docker.io/library/nginx:1.25.3 (sha256:c7a6ad68be85)  Debian GNU/Linux 12 (bookworm)
   829 vulns, 104 loaded

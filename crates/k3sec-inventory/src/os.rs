@@ -92,6 +92,21 @@ impl OsRelease {
         }
     }
 
+    /// Said when this distro has no feed: its OS packages go unchecked (an
+    /// OKD/SCOS or CentOS Stream image still has its language packages).
+    pub fn no_feed_warning(&self) -> Option<String> {
+        self.ecosystem().is_none().then(|| {
+            format!(
+                "no vulnerability feed for {}: its OS packages are not checked",
+                if self.pretty_name.is_empty() {
+                    &self.id
+                } else {
+                    &self.pretty_name
+                }
+            )
+        })
+    }
+
     /// Whether advisories come from another distro's feed (shown as a warning).
     pub fn borrowed_feed(&self) -> Option<&'static str> {
         (self.id == "ol").then_some("RHEL")
@@ -212,6 +227,11 @@ mod tests {
         assert_eq!(u.ecosystem().as_deref(), Some("Ubuntu:23.10"));
         let sid = OsRelease::parse("ID=debian\n");
         assert_eq!(sid.ecosystem(), None);
+        assert!(sid
+            .no_feed_warning()
+            .unwrap()
+            .starts_with("no vulnerability feed for"));
+        assert_eq!(u.no_feed_warning(), None);
         let arch = OsRelease::parse("ID=arch\nVERSION_ID=1\n");
         assert_eq!(arch.ecosystem(), None);
     }

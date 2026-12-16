@@ -35,6 +35,9 @@ const SETTLE: Duration = Duration::from_secs(3);
 const SCAN_ATTEMPTS: u32 = 3;
 /// Images inventoried at once (each one reads a whole rootfs).
 const MAX_PARALLEL_SCANS: usize = 2;
+/// Images whose match failed (rate limit, API down) are matched again, all
+/// in one batch.
+const RETRY_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// A process exec seen by the eBPF probe.
 #[derive(Debug, Clone)]
@@ -75,6 +78,7 @@ struct Tracked {
 }
 
 type Done = (String, Option<(ImageScan, ImageVulns)>);
+type Retried = Vec<(String, ImageVulns)>;
 
 impl VulnWatcher {
     pub fn new(source: Option<Arc<dyn VulnSource>>, cache: Cache, limits: LangLimits) -> Self {
@@ -105,6 +109,10 @@ impl VulnWatcher {
         let mut pending: HashMap<String, Vec<PodContainer>> = HashMap::new();
         let (done_tx, mut done_rx) = mpsc::channel::<Done>(16);
         let permits = Arc::new(Semaphore::new(MAX_PARALLEL_SCANS));
+        let (retry_tx, mut retry_rx) = mpsc::channel::<Retried>(1);
+        let mut retry_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + RETRY_EVERY, RETRY_EVERY);
+        let mut retrying = false;
 
         loop {
             tokio::select! {
@@ -140,7 +148,7 @@ impl VulnWatcher {
                     self.publish(inv);
                     let mut events = Vec::new();
                     if self.source.is_some() {
-                        events.push(summary_event(inv, &vulns));
+                        events.push(summary_event(inv, &vulns, Some(RETRY_EVERY)));
                         events.extend(
                             vulns.findings.iter()
                                 .filter(|f| f.reachability == Reachability::Loaded)
@@ -153,6 +161,51 @@ impl VulnWatcher {
                         }
                     }
                     images.insert(key, Tracked { scan, vulns });
+                }
+                _ = retry_tick.tick(), if !retrying => {
+                    let Some(src) = self.source.clone() else { continue };
+                    let (keys, invs): (Vec<String>, Vec<ImageInventory>) = images
+                        .iter()
+                        .filter(|(_, t)| t.vulns.error.is_some())
+                        .map(|(k, t)| (k.clone(), t.scan.inventory.clone()))
+                        .unzip();
+                    if keys.is_empty() {
+                        continue;
+                    }
+                    retrying = true;
+                    let (cache, tx) = (self.cache.clone(), retry_tx.clone());
+                    tokio::spawn(async move {
+                        let res = match_images(src.as_ref(), &cache, &invs).await;
+                        let _ = tx.send(keys.into_iter().zip(res).collect()).await;
+                    });
+                }
+                Some(results) = retry_rx.recv() => {
+                    retrying = false;
+                    for (key, mut vulns) in results {
+                        let Some(t) = images.get_mut(&key) else { continue };
+                        if vulns.error.is_some() {
+                            continue; // still failing: said once already
+                        }
+                        // Packages execs promoted while the batch was out.
+                        let inv = &t.scan.inventory;
+                        for f in &mut vulns.findings {
+                            if inv.packages.iter().any(|p| p.purl == f.purl && p.reachability == Reachability::Loaded) {
+                                f.reachability = Reachability::Loaded;
+                            }
+                        }
+                        let mut events = vec![summary_event(inv, &vulns, None)];
+                        events.extend(
+                            vulns.findings.iter()
+                                .filter(|f| f.reachability == Reachability::Loaded)
+                                .map(|f| finding_event(inv, f)),
+                        );
+                        t.vulns = vulns;
+                        for ev in events {
+                            if sink.send(ev).await.is_err() {
+                                return Ok(());
+                            }
+                        }
+                    }
                 }
                 Some(e) = execs.recv() => {
                     let Some(t) = by_container.get(&e.container_id).and_then(|k| images.get_mut(k)) else {

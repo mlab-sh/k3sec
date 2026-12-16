@@ -69,6 +69,7 @@ pub fn scan_image(
         warnings.push("no OS package database found (scratch or distroless-static image?)".into());
         packages.extend(pkgdb::busybox(&rootfs));
     }
+    warnings.extend(os.as_ref().and_then(|os| os.no_feed_warning()));
     let index = FileIndex::build(&rootfs, &packages);
 
     let mapped: BTreeSet<String> = pids.iter().flat_map(|&p| procfs::mapped_files(p)).collect();

@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one section per image and a summary chart at the end. `-o json` and the
   plain output (pipe, `NO_COLOR`, `TERM=dumb`) are unchanged;
   `K3SEC_CLASSIC=1` brings the old output back.
+- **Image summaries say what they mean**: `N vulns (M in running code, K
+  known exploited)` instead of `M loaded (K KEV loaded)`; a digest-only image
+  (OpenShift pins them) is shortened and named with its pod; a distro with no
+  feed (CentOS Stream, OKD's SCOS) is said to have its OS packages unchecked.
+
+### Fixed
+
+- **`watch --vulns` under the API's rate limit**: an image refused by
+  vuln.mlab.sh was summarised at `info`, as if clean, and never matched again.
+  It is a `warning` now ("NOT checked for vulnerabilities … retried in 5 min"),
+  and every such image is matched again in one batch every 5 minutes.
 
 ## [v1.9.0]
 

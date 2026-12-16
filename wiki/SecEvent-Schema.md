@@ -98,7 +98,7 @@ pod `redis2`, payload trimmed):
   "severity": "critical",
   "namespace": "demo",
   "object": "redis2/redis2",
-  "message": "docker.io/library/redis:7.0.15: 489 vulns, 73 loaded (0 KEV loaded), 92 packages",
+  "message": "docker.io/library/redis:7.0.15: 489 vulns (73 in running code), 92 packages",
   "metadata": {
     "container": "redis2",
     "digest": "sha256:352c1fdadc91926edda08f45aeb3f27f37194c2f14101229c0523a11195c96e3",

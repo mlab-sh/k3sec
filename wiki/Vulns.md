@@ -20,7 +20,7 @@ MLAB_API_KEY=... sudo -E k3sec vulns               # higher API limits
 per-image counters:
 
 ```text
-11507 vulns, 335 loaded (1 KEV loaded) across 7 images
+11507 vulns, 335 loaded (1 known exploited) across 7 images
 node k3sec-m4-node  v1.33.5+k3s1 · containerd://2.1.4-k3s1 · kernel 7.0.0-38-generic
 
 docker.io/library/alpine:3.19 (sha256:6baf43584bcb)  Alpine Linux v3.19
@@ -77,7 +77,7 @@ is actively exploited: it's the first line, ahead of 9.8s in dormant packages.
 `sudo k3sec vulns --only-loaded --min-severity high -n demo`:
 
 ```text
-164 vulns, 164 loaded (1 KEV loaded) across 5 images
+164 vulns, 164 loaded (1 known exploited) across 5 images
 node k3sec-m4-node  v1.33.5+k3s1 · containerd://2.1.4-k3s1 · kernel 7.0.0-38-generic
 
 docker.io/library/alpine:3.19 (sha256:6baf43584bcb)  Alpine Linux v3.19
@@ -109,7 +109,7 @@ count what the filters kept.
 `sudo k3sec vulns --kev-only` (the KEV lines):
 
 ```text
-18 vulns, 1 loaded (1 KEV loaded) across 7 images
+18 vulns, 1 loaded (1 known exploited) across 7 images
   dormant  KEV  CRIT  9.8  CVE-2025-39682     linux-libc-dev 6.1.76-1  → 6.1.153-1
   dormant  KEV  CRIT  9.8  CVE-2026-111497    libbrotli1 1.0.9-2+b6  → 1.0.9-2+deb12u1
   dormant  KEV  HIGH  8.8  CVE-2026-53266     linux-libc-dev 6.1.76-1  → 6.1.176-1
@@ -192,7 +192,7 @@ distro's kernel changelog before acting.
 ```text
 2026-10-29T14:44:24.087968Z  INFO inventoried running containers (skipped = no process on this host) images=5 containers=7 skipped=0
 2026-10-29T14:44:31.094465Z  WARN vulnerability matching unavailable; inventory only error=cannot reach http://127.0.0.1:9 after 4 attempts: error sending request for url (http://127.0.0.1:9/api/v2/scan)
-0 vulns, 0 loaded (0 KEV loaded) across 5 images
+0 vulns, 0 loaded (0 known exploited) across 5 images
 node k3sec-m4-node  v1.33.5+k3s1 · containerd://2.1.4-k3s1 · kernel 7.0.0-38-generic
 
 docker.io/library/alpine:3.19 (sha256:6baf43584bcb)  Alpine Linux v3.19

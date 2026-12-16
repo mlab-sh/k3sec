@@ -68,9 +68,13 @@ What k3sec does **not** see yet, and how it shows up.
   covers every CVE through the bulk catalogue; EU KEV only enriched CVEs.
 - **Kernel** only with `--match-kernel`, by upstream version: NVD's CPE data
   ignores distro backports (9826 hits for `6.8.0`).
-- **Anonymous API tier**: 512 packages per request, one scan every 10 s. k3sec
-  batches all images into as few requests as possible and waits out cooldowns;
-  set `MLAB_API_KEY` for bigger nodes.
+- **Anonymous API tier**: 512 packages per request, one scan every 10 s, per
+  client IP: every node of a DaemonSet spends it on its own, even for an image
+  another node already matched. `vulns` batches all images into as few
+  requests as possible and waits out cooldowns; `watch --vulns` matches each
+  new image as it appears and, when the quota still refuses it, says the image
+  is not checked (a warning) and matches every such image again in one batch
+  every 5 minutes. Set `MLAB_API_KEY` on clusters of more than a few nodes.
 - **Loose version ordering** to pick a fixed version among ranges: the API has
   already decided what is affected, but a `fixed` hint may be off for exotic
   version schemes.

@@ -98,7 +98,8 @@ impl MlabClient {
                     cooldowns += 1;
                     if cooldowns > MAX_COOLDOWNS {
                         bail!(
-                            "{} keeps rate-limiting (429); set MLAB_API_KEY for higher limits",
+                            "{} rate limit (429), still refused after {MAX_COOLDOWNS} waits: \
+                             anonymous quota, set MLAB_API_KEY for a higher one",
                             self.base
                         );
                     }

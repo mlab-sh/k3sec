@@ -200,7 +200,7 @@ pub fn vulns_pretty(
     }
     let (total, loaded, kev) = totals(results, filter);
     let mut out = format!(
-        "{} vulns, {} loaded ({} KEV loaded) across {} images\n",
+        "{} vulns, {} loaded ({} known exploited) across {} images\n",
         total,
         paint(color, &loaded.to_string(), |s| s.red().bold().to_string()),
         kev,
@@ -240,7 +240,7 @@ pub fn vulns_pretty(
             );
         };
         if let Some(e) = &v.error {
-            warn(&mut out, format!("vulnerability matching unavailable: {e}"));
+            warn(&mut out, format!("NOT checked for vulnerabilities: {e}"));
         }
         if v.unscanned > 0 {
             warn(
@@ -362,7 +362,7 @@ pub fn vulns_rich(
         } else {
             "0".green().to_string()
         },
-        "KEV loaded".dimmed(),
+        "known exploited".dimmed(),
         n_images.to_string().bold(),
         "images".dimmed(),
     );
@@ -567,7 +567,7 @@ pub fn vulns_rich(
             let _ = writeln!(out, "   {} {}", "⚠".yellow(), msg.yellow());
         };
         if let Some(e) = &v.error {
-            warn(&mut out, format!("vulnerability matching unavailable: {e}"));
+            warn(&mut out, format!("NOT checked for vulnerabilities: {e}"));
         }
         if v.unscanned > 0 {
             warn(
@@ -677,7 +677,7 @@ mod tests {
         let (inv, v) = sample();
         let out = vulns_pretty(None, &[(&inv, &v)], &Filter::default(), false);
         assert!(
-            out.starts_with("3 vulns, 2 loaded (1 KEV loaded) across 1 images"),
+            out.starts_with("3 vulns, 2 loaded (1 known exploited) across 1 images"),
             "{out}"
         );
         assert!(out.contains("LOADED   KEV  HIGH  7.5  CVE-1"), "{out}");
