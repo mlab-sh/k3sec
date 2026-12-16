@@ -1,5 +1,7 @@
 # Node stack: k3s, container runtime, kernel
 
+*For readers of `vulns` output: how the node's own software (k3s, containerd, kernel) is matched.*
+
 `k3sec vulns` also matches the node's own software, from
 `node.status.nodeInfo` (needs `get` / `list` on nodes). It shows up as a pseudo
 image `node/<name>`, every component `loaded` (it's running).

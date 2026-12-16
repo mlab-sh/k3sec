@@ -1,5 +1,7 @@
 # `k3sec vulns`
 
+*For CLI users: list the vulnerabilities of what runs on a node, the ones in running code first.*
+
 [`inventory`](Inventory) + vulnerability matching through
 [vuln.mlab.sh](Vuln-Matching), sorted for triage: **loaded + KEV** first, then
 loaded, then KEV, then by severity and CVSS.

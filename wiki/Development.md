@@ -1,5 +1,7 @@
 # Development
 
+*For contributors: build, test, and the lab every output in this wiki comes from.*
+
 ```bash
 cargo fmt --all
 cargo clippy --all-targets -- -D warnings

@@ -1,5 +1,7 @@
 # `k3sec watch`
 
+*For CLI users: the live event stream, its output and its flags. Installing the CLI: [CLI](CLI).*
+
 The live stream. Every source (k8s events, pod logs, the eBPF probe, YARA
 detections, vulnerability findings) is normalized into one
 [`SecEvent`](SecEvent-Schema) and printed by a single printer, so lines from
@@ -73,7 +75,7 @@ stderr carries only diagnostics:
 | `--rules <PATH>` | [YARA](YARA-Detection) rules file/dir (needs `--ebpf`) | off |
 | `--audit-log <PATH>` | [API server audit log](Audit-Log) to follow for attacks on the cluster | off |
 | `--min-severity <LEVEL>` | Only print events at least this severe (`info`, `normal`, `warning`, `error`, `critical`), after `--detect` | all |
-| `--detect <PATH>` | [detection rules](eBPF-Probe#detection-rules---detect): CEL conditions that raise, tag (MITRE) or drop events, hot-reloaded | off |
+| `--detect <PATH>` | [detection rules](Detections-and-Rules#your-own-rules---detect): CEL conditions that raise, tag (MITRE) or drop events, hot-reloaded | off |
 | `--max-scan-size <BYTES>` | Skip artifacts larger than this | 32 MiB |
 | `--scan-workers <N>` | YARA worker threads | CPU count |
 | `--vulns` | [Vulnerability events](Watch-Vulns) for new pod images (needs root) | off |

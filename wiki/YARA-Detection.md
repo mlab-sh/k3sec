@@ -1,5 +1,7 @@
 # YARA detection (`--rules`)
 
+*For security teams: scan what runs and what is dropped in containers with YARA rules. The other detections: [Detections and rules](Detections-and-Rules).*
+
 With `--ebpf --rules <file|dir>`, k3sec scans what the [probe](eBPF-Probe)
 surfaces, with [yara-x](https://github.com/VirusTotal/yara-x):
 

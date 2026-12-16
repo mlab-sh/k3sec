@@ -1,14 +1,15 @@
 # SecEvent schema
 
+*Reference for anyone parsing k3sec's JSON output or writing `--detect` rules: the fields of every event.*
+
 Every source emits the same envelope. With `-o json` the [live stream](Watch)
-prints one per line (NDJSON). Treat the field names as a contract (beta: they
-may still change between milestones). The CBOR form sent to the mlab-agent is
+prints one per line (NDJSON). Treat the field names as a contract. The CBOR form sent to the mlab-agent is
 frozen as v1 in the `k3sec-api` crate, see [Tool API](Tool-API).
 
 ```text
 source     where it came from        k8s-event | k8s-log | ebpf | yara | vuln | k8s-audit
 timestamp  when it happened          RFC 3339, UTC
-kind       type discriminator        event reason | log | exec | connect | file_write | detection | vulnerability | vuln_summary
+kind       type discriminator        event reason | log | an eBPF kind (exec, connect…) | detection | vulnerability | vuln_summary | audit
 severity   normalized severity       info | normal | warning | error | critical
 namespace  k8s namespace             omitted when none
 object     the subject               pod/foo, deployment/bar, <pod>/<container>
@@ -38,7 +39,10 @@ One event per log line (`--logs`).
 
 ## ebpf
 
-`kind`: `exec` (info), `connect` (info), `file_write` (warning).
+`kind`: `exec`, `connect`, `file_write`, `exit`, `escape`, `privesc`,
+`listen`, `accept`, `dns`, `udp`, `secret_read`; severities in
+[eBPF probe](eBPF-Probe). Detections add `mitre` and their own keys
+([Detections and rules](Detections-and-Rules)).
 `object: "<pod>/<container>"` when the cgroup resolved to a pod.
 
 | metadata | |

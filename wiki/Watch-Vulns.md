@@ -1,5 +1,7 @@
 # `watch --vulns`
 
+*For CLI users: get vulnerabilities as live events, as new pods start.*
+
 Vulnerability findings as events in the [live stream](Watch). Each new pod
 image is inventoried and matched in the background, then reported as
 `source: "vuln"` [SecEvents](SecEvent-Schema):
@@ -43,18 +45,6 @@ With the nginx image, the loaded KEV is its own critical event:
 13:54:56  CRIT    demo/nginx-75b7c5fd7b-dhmqv/nginx  docker.io/library/nginx:1.25.3: 829 vulns (104 in running code, 1 known exploited), 149 packages
 13:54:56  CRIT    demo/nginx-75b7c5fd7b-dhmqv/nginx  CVE-2023-44487 in nginx 1.25.3-1~bookworm (loaded, KEV, CVSS 7.5)
 ```
-
-A Go image with nothing loaded from OS packages (`caddy:2.7.6`, `-o json`):
-
-```json
-{"source":"vuln","kind":"vuln_summary","severity":"info","namespace":"demo","object":"caddy/caddy","message":"docker.io/library/caddy:2.7.6: 210 vulns (0 in running code), 147 packages", "...": "..."}
-```
-
-The 210 are in the Alpine base (dormant) and in Go modules of the static
-`caddy` binary. This output is from 1.4.0, where those modules were
-[`unknown`](Reachability): no loaded finding, so no `vulnerability` event, and
-the summary is `info`. Since 1.5.1 the modules of the running `caddy` binary
-are `loaded`, and their vulnerabilities are reported.
 
 ## Severity
 

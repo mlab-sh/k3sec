@@ -1,5 +1,7 @@
 # Troubleshooting
 
+*For everyone: the errors k3sec prints, what they mean, and the fix. A pod that does not start in a cluster: see [Install with Helm → Troubleshooting](Install-with-Helm#troubleshooting) first.*
+
 Every error is one readable line on stderr (and logged), exit code 1; k3sec
 never panics on bad input. Messages below are real captures from the lab,
 except the "distro not matched" one (format shown, no such image on the lab).
@@ -50,7 +52,7 @@ k3sec checks the permissions the enabled sources need before starting
 error: forbidden for system:serviceaccount:k3sec:k3sec: list events (all namespaces), watch events (all namespaces); grant the ClusterRole of deploy/kubernetes/k3sec.yaml (wiki: Deployment#RBAC)
 ```
 
-Apply the ClusterRole and ClusterRoleBinding of [Deployment](Deployment#rbac).
+Apply the ClusterRole and ClusterRoleBinding of [Permissions and RBAC](Deployment#rbac).
 Optional permissions only warn and run degraded: pods for `--ebpf` (events
 without pod/namespace), nodes for the node stack, `namespaces` for the cluster
 id.

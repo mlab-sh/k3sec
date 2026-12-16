@@ -1,13 +1,13 @@
 # Known limits
 
-What k3sec does **not** see yet, and how it shows up.
+*For everyone: what k3sec does not see yet, and how it shows up. Read this before trusting a "0 vulns".*
 
 ## Reachability
 
 - **A snapshot.** `/proc/<pid>/maps` is read once per inventory (plus exec
   events since k3sec started, with `watch --vulns --ebpf`). A library
   `dlopen()`ed later is missed until the next run. A dedicated eBPF `mmap` hook
-  is planned for a later milestone.
+  is planned.
 - **Package granularity.** A loaded `libssl3` makes all of its CVEs "loaded",
   including ones in functions the app never calls.
 - **Language deps are `unknown`.** Interpreted code isn't visible in maps.

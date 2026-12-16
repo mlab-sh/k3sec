@@ -1,5 +1,7 @@
 # Reachability: loaded, dormant, unknown
 
+*For readers of `vulns` output: what loaded, dormant and unknown mean, and how k3sec decides.*
+
 The point of k3sec's vulnerability view: a CVE in code that is mapped in a
 running process is a different problem from a CVE in a file nobody executes.
 
@@ -66,10 +68,5 @@ not running stay `unknown`.
 
 ## Limits
 
-- **A snapshot**: a library `dlopen()`ed after the snapshot is missed until the
-  next run (or the next exec, with `--ebpf`). A dedicated eBPF `mmap` hook is
-  planned for a later milestone.
-- **Package granularity**: a loaded `libssl3` makes all its CVEs "loaded", even
-  in functions the app never calls.
-- **Files no package owns** (binaries built from source into `/usr/local`) make
-  nothing loaded. See [Known limits](Known-Limits).
+A snapshot, at package granularity, blind to files no package owns: see
+[Known limits](Known-Limits#reachability).

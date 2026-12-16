@@ -1,5 +1,8 @@
 # eBPF probe (`--ebpf`)
 
+*For readers who want the details of the kernel events: each kind, how it is
+caught, how to build the probe. The overview is in [What k3sec sees](What-k3sec-Sees).*
+
 Kernel-sourced runtime events from inside containers, tagged with the pod they
 came from:
 
@@ -34,49 +37,9 @@ thousand.
 
 ## Detections
 
-| Detection | Event | How |
-|-----------|-------|-----|
-| **Ancestry** | `exec`: "exec /bin/sh (sh) by nginx", `ppid`, `ancestry` = `nginx > sh` | the parents of the process in its container, read from `/proc/<pid>/stat` (8 at most, up to the container's first process) |
-| **Fileless, deleted, hidden, temp dir** | `exec` with `exec_anomaly` = `fileless` / `deleted` (critical), `hidden` / `temp_dir` (warning) | the exe link: `/memfd:…` (runc's own `runc_cloned` memfd excepted), `(deleted)`, a dotted path component, `/tmp`, `/dev/shm`, `/var/tmp`. Drift, when it applies too, names the event |
-| **Cryptominer** | the event's kind, its severity raised, `cryptominer` = the reason | a DNS query for a mining pool's domain (supportxmr, nanopool, moneroocean, c3pool, 2miners, f2pool, unmineable…) or the exec of a miner's binary (xmrig, cpuminer, t-rex, lolminer…): critical; a connect to a stratum port (3333, 4444, 5555, 7777, 14444…): warning. A renamed miner: `rules/cryptominer.yar` |
-| **Drift** | `exec`, severity critical, `drift=true`, "a binary not in the image" | the exec'd file is in the container's writable overlay layer (`upperdir` of its root mount): added or modified after the container started. The layer is read once per container, through another process of it when the exec is already gone |
-
-Every eBPF event carries the MITRE ATT&CK techniques it is evidence of in
-`mitre` (comma-separated): drift `T1105`, fileless `T1620`, deleted binary
-`T1070.004`, hidden path `T1564.001`, service account token read `T1528`,
-other credentials `T1552.001`, escape `T1611`, privilege escalation
-`T1548.001`, cryptominer `T1496`.
-
-## Detection rules (`--detect`)
-
-`watch --detect <file|dir>` runs your own rules on every event (eBPF, logs,
-Kubernetes events, YARA, vulns): JSON files, one [CEL](https://cel.dev)
-condition per rule. A rule that matches raises the event's severity, adds its
-MITRE ids to `mitre` and its name to `rule` (and in front of the message), or,
-with `"drop": true`, drops the event: the exceptions that keep a node quiet.
-
-```json
-{"rules": [
-  {"name": "shell-reads-token",
-   "when": "kind == 'secret_read' && meta.comm in ['cat', 'sh'] && payload.path.contains('serviceaccount')",
-   "severity": "critical", "mitre": ["T1059.004"]},
-  {"name": "shell-under-nginx",
-   "when": "kind == 'exec' && meta.ancestry.contains('nginx') && meta.comm in ['sh', 'bash']",
-   "severity": "critical", "mitre": ["T1059.004"]},
-  {"name": "quiet-dns", "when": "kind == 'dns' && namespace == 'kube-system'", "drop": true}
-]}
-```
-
-In a condition: `source` (`ebpf`, `yara`, `vuln`, `k8s-event`, `k8s-log`),
-`kind`, `severity`, `namespace`, `object`, `message`, `meta` (the `metadata`
-strings) and `payload` (see [SecEvent schema](SecEvent-Schema)). A condition
-on a key the event does not have (`meta.ancestry` of a process with no parent
-in its container) is false. On the lab, the token read above went from
-warning to `critical`, `rule=shell-reads-token`, `mitre=T1528,T1059.004`.
-
-Rules load at startup: a broken file refuses to start. Files are checked
-every 2 s while events flow and reloaded when one is added, removed or
-modified; a broken edit is logged and the rules in force stay.
+What these events flag on their own (drift, fileless, cryptominers, escapes…)
+and how to add your own rules with `--detect`:
+[Detections and rules](Detections-and-Rules).
 
 ## Build
 
@@ -163,8 +126,3 @@ ERROR eBPF probe loaded WITHOUT dns/udp (program of this type cannot use helper 
 
 Scan requests for [YARA](YARA-Detection) are sent with `try_send`: a full scan
 queue drops the scan, never stalls capture.
-
-> The probe shipped in M2. The lab used for this wiki's
-> outputs had no `bpf-linker`, so the event samples are described from the code
-> rather than captured; see [SecEvent schema](SecEvent-Schema#ebpf) for the
-> exact fields.

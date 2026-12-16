@@ -1,5 +1,7 @@
 # Architecture
 
+*For contributors: how the code is organised.*
+
 A Cargo workspace of focused crates. The output pipeline is source-agnostic:
 every collector implements `EventSource` and feeds one printer; the engines
 (YARA, vulnerabilities) only depend on `k3sec-core`.

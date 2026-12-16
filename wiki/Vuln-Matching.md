@@ -1,5 +1,7 @@
 # Vulnerability matching
 
+*Reference: how packages are matched to vulnerabilities, the cache, and what happens when the API is down.*
+
 k3sec matches packages through [vuln.mlab.sh](https://vuln.mlab.sh) (OSV, NVD,
 GitHub advisories, distro feeds, CISA and EU KEV). The client sits behind a
 `VulnSource` trait in `k3sec-inventory`, so tests use a mock and an on-prem mlab

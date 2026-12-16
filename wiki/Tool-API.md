@@ -1,5 +1,7 @@
 # Tool API (mlab-agent integration)
 
+*Reference for integrators: how k3sec and mlab-agent talk to each other. You do not need it to install k3sec.*
+
 With an [mlab](https://siem.mlab.sh) workspace, k3sec runs as a **tool of the
 mlab-agent** on each node: the agent starts `k3sec serve` as a child process,
 pinned to the SHA-256 of its binary in the agent's local policy, and talks to
@@ -20,6 +22,6 @@ The contract is versioned and frozen: **v1**, crate `k3sec-api`, spec in
 | Vulnerabilities | k3sec sends the inventory with match coordinates and reachability; matching happens in mlab |
 
 `k3sec serve` is that mode: it is started by the agent, never by hand. The
-[DaemonSet](Deployment#as-a-daemonset-with-mlab-agent) runs the agent and
+[DaemonSet](Install-with-Helm) runs the agent and
 k3sec side by side on every node; the standalone commands on the other pages
 are unchanged.

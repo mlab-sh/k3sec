@@ -1,5 +1,7 @@
 # `k3sec inventory`
 
+*For CLI users: list what runs on a node, package by package, and write SBOMs.*
+
 One-shot inventory of every container **running on this node**: OS packages,
 language dependencies, and for each package whether its code is
 [loaded](Reachability) in memory right now.

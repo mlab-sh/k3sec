@@ -1,5 +1,7 @@
 # Package sources
 
+*Reference: which package managers, lockfiles and distros k3sec reads.*
+
 Everything is read from the **live** container filesystem, through
 `/proc/<pid>/root` of one of the container's processes: no registry pull, no
 access to containerd snapshots, nothing to configure. Files added at runtime in

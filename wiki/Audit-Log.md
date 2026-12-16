@@ -1,5 +1,7 @@
 # Audit log detections (`--audit-log`)
 
+*For security teams: detect attacks on the Kubernetes API from the API server's audit log, and set up that log.*
+
 The eBPF probe sees what runs on a node; the API server's audit log sees what
 is done **to the cluster**. `watch --audit-log <PATH>` follows that log (like
 `tail -F`: appends, rotation, truncation) and emits a `source: "k8s-audit"`,
@@ -36,7 +38,7 @@ makes: judged on the DaemonSet). `system:admin`, k3s's admin, is not. With
 system:serviceaccount:cvss:default list secrets in cvss: forbidden".
 `-n` keeps the namespaced requests of one namespace (cluster-wide ones stay).
 Each event keeps the audit record as its `payload`, so
-[`--detect`](eBPF-Probe#detection-rules---detect) rules can drop what is
+[`--detect`](Detections-and-Rules#your-own-rules---detect) rules can drop what is
 expected (`kind == 'audit' && meta.user == 'system:serviceaccount:argocd:argocd-server'`).
 
 Real output, on the k3s lab:

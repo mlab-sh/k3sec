@@ -2,30 +2,35 @@
 
 - [Home](Home)
 
-**Commands**
+**Install**
+- [With Helm](Install-with-Helm)
+- [Without Helm](Install-without-Helm)
+- [CLI](CLI)
+
+**Use**
 - [watch](Watch)
 - [inventory](Inventory)
 - [vulns](Vulns)
+- [watch --vulns](Watch-Vulns)
 
-**Live stream**
+**Understand**
+- [What k3sec sees](What-k3sec-Sees)
+- [Detections and rules](Detections-and-Rules)
 - [eBPF probe](eBPF-Probe)
 - [YARA detection](YARA-Detection)
-- [Audit log detections](Audit-Log)
-- [watch --vulns](Watch-Vulns)
-- [SecEvent schema](SecEvent-Schema)
-- [Tool API (mlab-agent)](Tool-API)
-
-**Vulnerabilities**
+- [Audit log](Audit-Log)
 - [Reachability](Reachability)
-- [Package sources](Package-Sources)
 - [Vulnerability matching](Vuln-Matching)
 - [Node stack](Node-Stack)
-
-**Operations**
-- [Deployment](Deployment)
-- [Troubleshooting](Troubleshooting)
 - [Known limits](Known-Limits)
 
-**Internals**
-- [Architecture](Architecture)
+**Reference**
+- [Permissions and RBAC](Deployment)
+- [SecEvent schema](SecEvent-Schema)
+- [Tool API](Tool-API)
+- [Package sources](Package-Sources)
+- [Troubleshooting](Troubleshooting)
+
+**Contribute**
 - [Development](Development)
+- [Architecture](Architecture)
