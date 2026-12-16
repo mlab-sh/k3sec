@@ -73,6 +73,7 @@ impl EventSource for AuditLogSource {
             from_start = true;
             let mut pos = reader.stream_position().await?;
             let mut line = String::new();
+            let mut bodiless = std::collections::HashSet::new();
             loop {
                 let n = tokio::select! {
                     _ = cancel.cancelled() => return Ok(()),
@@ -87,10 +88,19 @@ impl EventSource for AuditLogSource {
                     }
                 }
                 pos += line.len() as u64;
-                if let Some(ev) = serde_json::from_str::<Value>(&line)
-                    .ok()
-                    .and_then(|v| to_sec_event(v, self.namespace.as_deref()))
-                {
+                let parsed = serde_json::from_str::<Value>(&line).ok();
+                if let Some(resource) = parsed.as_ref().and_then(body_missing) {
+                    if bodiless.insert(resource.to_string()) {
+                        tracing::warn!(
+                            "the audit log has no request body for {resource} writes: \
+                             their detections (cluster-admin / privileged SCC granted, \
+                             privileged pods) never fire. Log them at level Request \
+                             (OpenShift: the WriteRequestBodies profile); see the \
+                             Audit-Log wiki page"
+                        );
+                    }
+                }
+                if let Some(ev) = parsed.and_then(|v| to_sec_event(v, self.namespace.as_deref())) {
                     if sink.send(ev).await.is_err() {
                         return Ok(());
                     }
@@ -99,6 +109,39 @@ impl EventSource for AuditLogSource {
             }
         }
     }
+}
+
+/// The resource of an allowed write whose detection reads its body, when the
+/// audit policy logged it without (level `Metadata`, OpenShift's `Default`
+/// profile).
+fn body_missing(ev: &Value) -> Option<&str> {
+    let resource = str_at(ev, "/objectRef/resource");
+    let judged_on_body = matches!(
+        resource,
+        "clusterrolebindings"
+            | "rolebindings"
+            | "pods"
+            | "deployments"
+            | "daemonsets"
+            | "statefulsets"
+            | "replicasets"
+            | "jobs"
+            | "cronjobs"
+    );
+    let write = matches!(str_at(ev, "/verb"), "create" | "update");
+    let allowed = ev
+        .pointer("/responseStatus/code")
+        .and_then(Value::as_u64)
+        .is_some_and(|c| c < 400);
+    (judged_on_body
+        && write
+        && allowed
+        && str_at(ev, "/objectRef/subresource").is_empty()
+        && str_at(ev, "/stage") == "ResponseComplete"
+        && ev.get("requestObject").is_none()
+        // A controller's pods are judged on their workload: no body needed.
+        && !(resource == "pods" && is_control_plane(str_at(ev, "/user/username"))))
+    .then_some(resource)
 }
 
 /// What an audit event is evidence of.
@@ -419,7 +462,9 @@ mod tests {
         .is_none());
 
         let mut crb = ev("bob", "create", "clusterrolebindings", "", 201);
+        assert_eq!(body_missing(&crb), Some("clusterrolebindings"));
         crb["requestObject"] = json!({"roleRef": {"kind": "ClusterRole", "name": "cluster-admin"}});
+        assert_eq!(body_missing(&crb), None);
         assert_eq!(
             to_sec_event(crb.clone(), None).unwrap().severity,
             Severity::Critical

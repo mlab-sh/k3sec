@@ -92,7 +92,12 @@ kube-apiserver-arg:
 ```
 
 At `Metadata` level only (Talos's default policy), the detections that read a
-body (cluster-admin, risky pod specs) stay silent; the others work.
+body (cluster-admin, risky pod specs) stay silent; the others work. k3sec
+says so, once per resource, at the first such write it reads:
+
+```text
+WARN the audit log has no request body for clusterrolebindings writes: their detections (cluster-admin / privileged SCC granted, privileged pods) never fire. Log them at level Request (OpenShift: the WriteRequestBodies profile); see the Audit-Log wiki page
+```
 
 ### OpenShift
 

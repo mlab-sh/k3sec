@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call the task helpers (Linux 7.0): v1.9.0 had dropped them everywhere to
   load on RHEL 9's 5.14 and Ubuntu's 6.8. There the probe falls back to the
   variant without them, said once at start.
+- **An audit log without request bodies went silently blind**: with the
+  `Metadata` level (OpenShift's `Default` profile), the cluster-admin /
+  privileged-SCC grant and privileged-pod detections never fired. k3sec now
+  warns once per resource when an allowed write comes without its body, and
+  says what to set.
 
 ## [v1.9.0]
 
