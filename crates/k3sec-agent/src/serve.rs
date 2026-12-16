@@ -607,6 +607,18 @@ fn same_but_tallies(a: &api::Status, b: &api::Status) -> bool {
     *a == b
 }
 
+/// A running `ebpf` the kernel refused some programs of: `degraded`, so mlab
+/// knows which events this node does not monitor.
+fn with_kernel_gaps(mut s: api::SourceState) -> api::SourceState {
+    if s.name == "ebpf" && s.state == "running" && s.error.is_none() {
+        let missing = k3sec_probe::unavailable();
+        if !missing.is_empty() {
+            s.error = Some(format!("degraded: kernel refused {}", missing.join(", ")));
+        }
+    }
+    s
+}
+
 fn status(s: &State) -> api::Status {
     api::Status {
         api_version: api::API_VERSION,
@@ -628,7 +640,7 @@ fn status(s: &State) -> api::Status {
         sources: s
             .states
             .lock()
-            .map(|m| m.values().cloned().collect())
+            .map(|m| m.values().cloned().map(with_kernel_gaps).collect())
             .unwrap_or_default(),
         counters: s.stream.counters(),
         images: s.inventories.len() as u32,

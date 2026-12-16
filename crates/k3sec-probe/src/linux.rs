@@ -62,7 +62,7 @@ pub async fn run(
     )))
     .context("failed to load eBPF object (need root, or CAP_BPF+CAP_PERFMON)")?;
 
-    attach_programs(&mut ebpf, &config)?;
+    let missing = attach_programs(&mut ebpf, &config)?;
 
     let ring = RingBuf::try_from(
         ebpf.take_map("EVENTS")
@@ -78,7 +78,15 @@ pub async fn run(
             .ok_or_else(|| anyhow!("HOST_CGROUPS map missing from eBPF object"))?,
     )?;
 
-    tracing::info!("eBPF probe loaded; streaming kernel events");
+    if missing.is_empty() {
+        tracing::info!("eBPF probe loaded; streaming kernel events");
+    } else {
+        tracing::error!(
+            "eBPF probe loaded WITHOUT {}: not monitored on this node",
+            missing.join(", ")
+        );
+    }
+    crate::set_unavailable(missing);
 
     let stats = Arc::new(DropStats::default());
     let not_pods = Arc::new(NotPods::new(Duration::from_secs(60)));
@@ -159,8 +167,17 @@ pub async fn run(
     Ok(())
 }
 
-/// Load and attach only the programs whose kind is enabled by `--kind`.
-fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
+/// Load and attach only the programs whose kind is enabled by `--kind`; the
+/// kinds the kernel refused, with why.
+fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    let mut lost = |kinds: &str, e: anyhow::Error| {
+        tracing::warn!(error = %format!("{e:#}"), "{kinds} events unavailable");
+        missing.push(format!(
+            "{kinds} ({})",
+            crate::short_reason(&e.root_cause().to_string())
+        ));
+    };
     if config.kinds.allows(ProbeKind::Exec) {
         if let Some(at) = exec_filename_at() {
             let mut flags: Array<_, u32> = Array::try_from(
@@ -185,7 +202,7 @@ fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
     }
     if config.kinds.allows(ProbeKind::Listen) {
         if let Err(e) = attach_kprobe(ebpf, "k3sec_listen", "inet_csk_listen_start") {
-            tracing::warn!(error = %format!("{e:#}"), "listen events unavailable");
+            lost("listen", e);
         }
     }
     if config.kinds.allows(ProbeKind::Accept) {
@@ -200,12 +217,12 @@ fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
             flags.set(flag::UDP, &1, 0)?;
         }
         if let Err(e) = attach_egress(ebpf) {
-            tracing::warn!(error = %format!("{e:#}"), "dns / udp events unavailable");
+            lost("dns/udp", e);
         }
     }
     if config.kinds.allows(ProbeKind::Privesc) {
         if let Err(e) = attach_kprobe(ebpf, "k3sec_commit_creds", "commit_creds") {
-            tracing::warn!(error = %format!("{e:#}"), "privilege escalation events unavailable");
+            lost("privesc", e);
         }
     }
     if config.kinds.allows(ProbeKind::Escape) {
@@ -215,7 +232,7 @@ fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
             ("k3sec_mount", "alloc_fs_context"),
         ] {
             if let Err(e) = attach_kprobe(ebpf, prog, symbol) {
-                tracing::warn!(error = %format!("{e:#}"), "escape detection without {symbol}");
+                lost(&format!("escape via {symbol}"), e);
             }
         }
     }
@@ -226,14 +243,14 @@ fn attach_programs(ebpf: &mut Ebpf, config: &ProbeConfig) -> Result<()> {
         // An internal function: a kernel may have inlined it. Then no
         // file_write, but exec and connect keep going.
         if let Err(e) = attach_kprobe(ebpf, "k3sec_openat", "do_sys_openat2") {
-            tracing::warn!(error = %format!("{e:#}"), "file_write events unavailable on this kernel");
+            lost("file_write/secret_read", e);
         }
     }
     if config.kinds.allows(ProbeKind::Connect) {
         attach_kprobe(ebpf, "k3sec_tcp_v4_connect", "tcp_v4_connect")?;
         attach_kprobe(ebpf, "k3sec_tcp_v6_connect", "tcp_v6_connect")?;
     }
-    Ok(())
+    Ok(missing)
 }
 
 /// Where `sched_process_exec` keeps its `filename`: 8 upstream, 12 on RHEL 9

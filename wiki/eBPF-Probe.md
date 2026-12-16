@@ -152,6 +152,15 @@ v2): 2 000 execs from a host shell give `host=7`, the container's next to
 them all reported. On a node that is itself a container (k3d, kind), the host
 beyond it is not in its cgroup tree and stays filtered in userspace.
 
+A program the kernel refuses (a verifier without the helper it calls, a
+function the kernel inlined) leaves its kinds out and the others running. The
+probe says so once, at load, and `serve` reports `ebpf` as `degraded` in its
+status with the same list:
+
+```text
+ERROR eBPF probe loaded WITHOUT dns/udp (program of this type cannot use helper bpf_get_current_pid_tgid#14): not monitored on this node
+```
+
 Scan requests for [YARA](YARA-Detection) are sent with `try_send`: a full scan
 queue drops the scan, never stalls capture.
 

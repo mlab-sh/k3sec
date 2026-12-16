@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   AppArmor profile, a missing capability) exited at start, taking the eBPF,
   Kubernetes and audit events down with it: it logs an error and the other
   sources go on. `--vulns` alone still fails at start.
+- **An eBPF program the kernel refused went almost unnoticed**: a warning
+  among the start-up lines, then nothing. The probe now says at load which
+  kinds it runs without and why (`eBPF probe loaded WITHOUT dns/udp (program
+  of this type cannot use helper …)`), and `serve` reports `ebpf` as
+  `degraded: kernel refused …` in its status, so mlab shows the gap.
 
 ## [v1.9.0]
 

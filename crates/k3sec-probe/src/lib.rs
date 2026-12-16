@@ -102,6 +102,38 @@ impl KindFilter {
     }
 }
 
+/// Event kinds this node's kernel refused when the probe loaded (verifier,
+/// an inlined function), with why: they are not monitored here.
+static UNAVAILABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The kinds the loaded probe runs without, e.g. `dns/udp (…)`; empty when
+/// complete, or not loaded.
+pub fn unavailable() -> Vec<String> {
+    UNAVAILABLE.lock().map(|v| v.clone()).unwrap_or_default()
+}
+
+#[cfg_attr(not(all(target_os = "linux", feature = "ebpf")), allow(dead_code))]
+fn set_unavailable(kinds: Vec<String>) {
+    if let Ok(mut v) = UNAVAILABLE.lock() {
+        *v = kinds;
+    }
+}
+
+/// A load error's telling line, for a status: the verifier's refusal ("program
+/// of this type cannot use helper …"), not its whole log.
+#[cfg_attr(not(all(target_os = "linux", feature = "ebpf")), allow(dead_code))]
+fn short_reason(err: &str) -> String {
+    let line = err
+        .lines()
+        .rev()
+        .find(|l| {
+            l.contains("cannot use helper") || l.contains("not found") || l.contains("invalid")
+        })
+        .or_else(|| err.lines().next())
+        .unwrap_or_default();
+    line.chars().take(120).collect()
+}
+
 /// Runtime configuration for the eBPF probe.
 #[derive(Debug, Clone, Default)]
 pub struct ProbeConfig {
@@ -213,6 +245,16 @@ async fn run_probe(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_reason_keeps_the_verifier_line() {
+        let log = "0: (bf) r6 = r1\n1: (85) call bpf_get_current_pid_tgid#14\nprogram of this type cannot use helper bpf_get_current_pid_tgid#14\nverification time 12 usec";
+        assert_eq!(
+            super::short_reason(log),
+            "program of this type cannot use helper bpf_get_current_pid_tgid#14"
+        );
+        assert_eq!(super::short_reason("symbol not found"), "symbol not found");
+    }
+
     use super::*;
 
     #[test]
