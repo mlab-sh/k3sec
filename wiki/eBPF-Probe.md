@@ -104,7 +104,7 @@ $ k3sec watch --ebpf
 2026-10-29T14:42:54.273818Z ERROR source failed: eBPF probe unavailable: this binary was built without eBPF support. Build on Linux with `--features ebpf`, and run as root (or with CAP_BPF+CAP_PERFMON). source="ebpf"
 ```
 
-Kernel requirements: Linux 6.x with BTF, or RHEL 9's 5.14 (RHCOS, OpenShift: every kind tested); root or `CAP_BPF` + `CAP_PERFMON`. DNS / UDP events carry their pod, not a process (no pid, uid or comm): which task helpers a `cgroup_skb` program may call depends on the kernel, so it calls none.
+Kernel requirements: Linux 6.x with BTF, or RHEL 9's 5.14 (RHCOS, OpenShift: every kind tested); root or `CAP_BPF` + `CAP_PERFMON`. DNS / UDP events carry their process where the kernel lets a `cgroup_skb` program call the task helpers (Linux 7.0 does); where it refuses one (RHEL 9's 5.14, Ubuntu's 6.8), the probe loads a variant without them and says so at start: the events then carry their pod only.
 
 ## Pod enrichment
 

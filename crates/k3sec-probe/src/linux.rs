@@ -298,11 +298,22 @@ fn attach_egress(ebpf: &mut Ebpf) -> Result<()> {
         .find(|r| std::path::Path::new(r).join("cgroup.controllers").exists())
         .ok_or_else(|| anyhow!("no cgroup v2 hierarchy"))?;
     let cgroup = std::fs::File::open(root).with_context(|| format!("cannot open {root}"))?;
+    // With the sending process where the kernel allows a task helper in
+    // cgroup_skb (which ones varies: RHEL 9's 5.14, Ubuntu's 6.8 refuse one
+    // each), else without.
+    let mut name = "k3sec_egress_task";
+    if let Err(e) = load_cgroup_skb(ebpf, name) {
+        tracing::info!(
+            reason = %crate::short_reason(&e.root_cause().to_string()),
+            "dns / udp events without their process on this kernel: their pod only"
+        );
+        name = "k3sec_egress";
+        load_cgroup_skb(ebpf, name)?;
+    }
     let program: &mut CgroupSkb = ebpf
-        .program_mut("k3sec_egress")
-        .ok_or_else(|| anyhow!("eBPF program `k3sec_egress` not found"))?
+        .program_mut(name)
+        .ok_or_else(|| anyhow!("eBPF program `{name}` not found"))?
         .try_into()?;
-    program.load().context("failed to load k3sec_egress")?;
     // A link (kernel ≥ 5.7) stacks with other programs on its own and takes
     // no attach flags: `AllowMultiple` makes the call fail.
     program
@@ -311,8 +322,18 @@ fn attach_egress(ebpf: &mut Ebpf) -> Result<()> {
             CgroupSkbAttachType::Egress,
             CgroupAttachMode::Single,
         )
-        .with_context(|| format!("failed to attach k3sec_egress to {root}"))?;
+        .with_context(|| format!("failed to attach {name} to {root}"))?;
     Ok(())
+}
+
+fn load_cgroup_skb(ebpf: &mut Ebpf, name: &str) -> Result<()> {
+    let program: &mut CgroupSkb = ebpf
+        .program_mut(name)
+        .ok_or_else(|| anyhow!("eBPF program `{name}` not found"))?
+        .try_into()?;
+    program
+        .load()
+        .with_context(|| format!("failed to load {name}"))
 }
 
 fn attach_raw_tracepoint(ebpf: &mut Ebpf, prog: &str, name: &str) -> Result<()> {

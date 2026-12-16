@@ -415,14 +415,23 @@ const DNS_QUESTION: usize = 128;
 
 /// cgroup_skb egress, on the root cgroup: every datagram a container sends.
 /// DNS queries carry their question; other UDP only with `flag::UDP`.
-/// Always lets the packet through.
+/// Always lets the packet through. With the sending process: the kernel may
+/// refuse it (see `fill_blank`), then userspace loads `k3sec_egress`.
 #[cgroup_skb(egress)]
-pub fn k3sec_egress(ctx: SkBuffContext) -> i32 {
-    let _ = try_egress(&ctx);
+pub fn k3sec_egress_task(ctx: SkBuffContext) -> i32 {
+    let _ = try_egress::<true>(&ctx);
     1
 }
 
-fn try_egress(ctx: &SkBuffContext) -> Result<(), i64> {
+/// `k3sec_egress_task` without a task helper: loads on every kernel, its
+/// events carry their pod, not a process.
+#[cgroup_skb(egress)]
+pub fn k3sec_egress(ctx: SkBuffContext) -> i32 {
+    let _ = try_egress::<false>(&ctx);
+    1
+}
+
+fn try_egress<const TASK: bool>(ctx: &SkBuffContext) -> Result<(), i64> {
     // The data starts at the network header. Fixed-size loads only: the
     // verifier rejects lengths it cannot bound.
     let first: u8 = ctx.load(0)?;
@@ -481,6 +490,14 @@ fn try_egress(ctx: &SkBuffContext) -> Result<(), i64> {
     // SAFETY: as in `try_execve`.
     unsafe {
         fill_blank(e, if dns { kind::DNS } else { kind::UDP });
+        if TASK {
+            // A datagram is sent in its process's context.
+            (*e).pid = (bpf_get_current_pid_tgid() >> 32) as u32;
+            (*e).uid = bpf_get_current_uid_gid() as u32;
+            if let Ok(comm) = bpf_get_current_comm() {
+                (*e).comm = comm;
+            }
+        }
         (*e).cgroup_id = cgroup;
         (*e).daddr = daddr;
         (*e).dport = dport;

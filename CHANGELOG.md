@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kinds it runs without and why (`eBPF probe loaded WITHOUT dns/udp (program
   of this type cannot use helper …)`), and `serve` reports `ebpf` as
   `degraded: kernel refused …` in its status, so mlab shows the gap.
+- **DNS / UDP events name their process again** (`dns … via 1.1.1.1:53
+  (nslookup)`, with pid, uid and comm) where the kernel lets `cgroup_skb`
+  call the task helpers (Linux 7.0): v1.9.0 had dropped them everywhere to
+  load on RHEL 9's 5.14 and Ubuntu's 6.8. There the probe falls back to the
+  variant without them, said once at start.
 
 ## [v1.9.0]
 
