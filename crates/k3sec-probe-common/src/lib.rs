@@ -44,6 +44,16 @@ pub mod flag {
 }
 
 /// Address family values (as in `<sys/socket.h>`), for `Event::af`.
+/// A UDP server answering (CoreDNS, a metrics or syslog collector): from its
+/// own port to the client's ephemeral one. Every client port is a new
+/// destination, so each answer would be its own `udp` event: the probe
+/// reports the requests, not the replies.
+#[inline(always)]
+pub fn is_udp_reply(sport: u16, dport: u16) -> bool {
+    const EPHEMERAL: u16 = 32768; // Linux's ip_local_port_range starts here
+    sport < EPHEMERAL && dport >= EPHEMERAL
+}
+
 pub mod af {
     pub const INET: u16 = 2;
     pub const INET6: u16 = 10;
@@ -114,5 +124,16 @@ impl Event {
         // SAFETY: length checked above; `Event` is `repr(C)` plain-old-data, and
         // `read_unaligned` tolerates any pointer alignment.
         Some(unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const Self) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn udp_replies_are_server_to_ephemeral() {
+        assert!(super::is_udp_reply(53, 41234)); // CoreDNS answering
+        assert!(!super::is_udp_reply(41234, 443)); // a QUIC client
+        assert!(!super::is_udp_reply(41234, 51820)); // to a WireGuard port
+        assert!(!super::is_udp_reply(123, 123)); // NTP
     }
 }

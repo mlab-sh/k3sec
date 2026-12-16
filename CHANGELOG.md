@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   privileged-SCC grant and privileged-pod detections never fired. k3sec now
   warns once per resource when an allowed write comes without its body, and
   says what to set.
+- **`exec /proc/self/fd/6 (6)` at every `kubectl exec`**: runc re-executing
+  itself from a memfd to start the process. Dropped; a memfd exec from a
+  process in the container (fileless malware) is still reported.
+- **One DNS lookup from a pod gave 4 events**: the resolver's search-domain
+  tries (`name.<ns>.svc.cluster.local`, `name.svc.cluster.local`,
+  `name.cluster.local`) are folded into the name looked up, counted as its
+  repeats. A service's own name (`redis.demo.svc.cluster.local`) is kept.
+- **`--kind udp` flooded a quiet cluster** (~250 events in a few minutes on k3s):
+  every answer of a UDP server (CoreDNS to each client's port) was a new
+  destination. Replies, from a server port to an ephemeral one, are dropped
+  in the kernel; the requests stay reported.
 
 ## [v1.9.0]
 

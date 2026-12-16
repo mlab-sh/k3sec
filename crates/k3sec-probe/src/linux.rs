@@ -18,6 +18,7 @@ use aya::programs::{
     CgroupAttachMode, CgroupSkb, CgroupSkbAttachType, KProbe, RawTracePoint, TracePoint,
 };
 use aya::Ebpf;
+use std::collections::HashMap;
 use tokio::io::unix::AsyncFd;
 use tokio_util::sync::CancellationToken;
 
@@ -118,6 +119,9 @@ pub async fn run(
 
                 for mut ev in batch {
                     let at = chrono::Utc::now();
+                    if ev.kind == kind::DNS {
+                        unsearch(&mut ev, Instant::now());
+                    }
                     let Some((probe_kind, container_id, repeats)) = classify(&ev, &config, &stats) else {
                         // The host's: the kernel drops its next events itself.
                         if ev.cgroup_id != 0
@@ -137,6 +141,9 @@ pub async fn run(
                     facts.repeats = repeats;
                     if probe_kind == ProbeKind::Privesc && facts.became_root.is_none() {
                         continue; // a credentials change that did not make it root
+                    }
+                    if facts.runtime_reexec {
+                        continue; // runc/crun starting the process (`kubectl exec`)
                     }
                     let info = resolver.by_container_id(&container_id).await;
                     if info.is_none() && !not_pods.contains(&container_id) {
@@ -447,7 +454,7 @@ fn repeat_key(ev: &Event, kind: ProbeKind) -> Option<(u64, String)> {
 }
 
 /// Per key: when it was last reported, and how many were held back since.
-type RepeatMap = std::collections::HashMap<(u64, String), (Instant, u32)>;
+type RepeatMap = HashMap<(u64, String), (Instant, u32)>;
 struct Repeats(std::sync::Mutex<Option<RepeatMap>>);
 
 impl Repeats {
@@ -842,6 +849,69 @@ fn mining_signal(ev: &Event, kind: ProbeKind) -> Option<(&'static str, Severity)
     }
 }
 
+/// The name of a query that is a search-domain try, per cgroup: its
+/// `.svc.<cluster domain>` and `.<cluster domain>` tries follow.
+static SEARCHED: std::sync::Mutex<Option<Searched>> = std::sync::Mutex::new(None);
+
+/// Per cgroup: the name looked up, the cluster domain, when.
+type Searched = HashMap<u64, (String, String, Instant)>;
+
+/// A pod's resolver tries its search domains first (`ndots: 5`): one lookup
+/// of `pool.example.com` asks `pool.example.com.<ns>.svc.cluster.local`,
+/// `….svc.cluster.local`, `….cluster.local`, then the name. Each try is
+/// rewritten to the name looked up, so the repeats fold them into one event.
+fn unsearch(ev: &mut Event, now: Instant) {
+    let Some(name) = dns_name(&ev.filename) else {
+        return;
+    };
+    let mut seen = SEARCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_with(HashMap::new);
+    if let Some(n) = searched_name(seen, ev.cgroup_id, &name, now) {
+        encode_dns_name(&n, &mut ev.filename);
+    }
+}
+
+fn searched_name(seen: &mut Searched, cgroup: u64, name: &str, now: Instant) -> Option<String> {
+    if name.ends_with('…') {
+        return None;
+    }
+    // The next tries of the name the last first try was for.
+    if let Some((n, domain, at)) = seen.get(&cgroup) {
+        let tries = [format!("{n}.svc.{domain}"), format!("{n}.{domain}")];
+        if now.duration_since(*at) < Duration::from_secs(5) && tries.iter().any(|t| t == name) {
+            return Some(n.clone());
+        }
+    }
+    // A first try (the pod's own namespace comes first): three labels or
+    // more before `svc`, which no service has (`<service>.<namespace>.svc`).
+    let labels: Vec<&str> = name.split('.').collect();
+    let i = labels
+        .iter()
+        .rposition(|l| *l == "svc")
+        .filter(|&i| i >= 3)?;
+    let (n, domain) = (labels[..i - 1].join("."), labels[i + 1..].join("."));
+    if seen.len() >= 4096 {
+        seen.clear(); // shortcut: bounded by pods per node
+    }
+    seen.insert(cgroup, (n.clone(), domain, now));
+    Some(n)
+}
+
+/// `name` as a DNS question's labels, over the captured one.
+fn encode_dns_name(name: &str, out: &mut [u8]) {
+    out.fill(0);
+    let mut at = 0;
+    for label in name.split('.') {
+        let len = label.len().min(63);
+        if at + 1 + len >= out.len() {
+            break;
+        }
+        out[at] = len as u8;
+        out[at + 1..at + 1 + len].copy_from_slice(&label.as_bytes()[..len]);
+        at += 1 + len;
+    }
+}
+
 /// The name a DNS question asks: length-prefixed labels up to a zero. A name
 /// longer than what was captured ends with `…`.
 fn dns_name(question: &[u8]) -> Option<String> {
@@ -888,6 +958,18 @@ fn is_runtime_cgroup_setup(ev: &Event) -> bool {
 
 /// The OCI runtime starting a container: runc (`runc`, `runc:[2:INIT]`) or
 /// crun, re-executed from a memfd, whose comm is that fd's number (`3`).
+/// The runtime's own re-exec from a memfd fd: its cloned binary by name, or,
+/// once it has moved on, `/proc/self/fd/N` run as comm `N` with no parent in
+/// the container. A memfd exec from a shell in the container (fileless
+/// malware) has that shell for a parent, and stays reported.
+fn is_runtime_reexec(path: &str, comm: &str, exe_link: &str, no_parent_inside: bool) -> bool {
+    let Some(fd) = path.strip_prefix("/proc/self/fd/") else {
+        return false;
+    };
+    exe_link.starts_with("/memfd:runc_cloned")
+        || (no_parent_inside && comm == fd && is_runtime_init(comm))
+}
+
 fn is_runtime_init(comm: &str) -> bool {
     comm.starts_with("runc")
         || comm.starts_with("crun")
@@ -976,6 +1058,9 @@ struct Facts {
     became_root: Option<String>,
     /// The same connect / DNS / UDP held back since it was last reported.
     repeats: u32,
+    /// The runtime re-executing itself from a memfd to start a process in
+    /// the container (`exec /proc/self/fd/6 (6)` at every `kubectl exec`).
+    runtime_reexec: bool,
 }
 
 /// Where an exec'd binary lives, when that is itself a signal.
@@ -1059,6 +1144,12 @@ impl Facts {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
             facts.anomaly = ExecAnomaly::of(&path, &exe_link);
+            facts.runtime_reexec = is_runtime_reexec(
+                &path,
+                &cstr(&ev.comm[..COMM_LEN]),
+                &exe_link,
+                facts.ancestors.is_empty(),
+            );
         }
         facts
     }
@@ -1397,6 +1488,26 @@ mod tests {
             is_runtime_init("runc:[2:INIT]") && is_runtime_init("3") && is_runtime_init("crun")
         );
         assert!(!is_runtime_init("sh") && !is_runtime_init("") && !is_runtime_init("x3"));
+        // runc at `kubectl exec`; a fileless exec from a shell in the pod is kept.
+        assert!(is_runtime_reexec(
+            "/proc/self/fd/6",
+            "6",
+            "/usr/bin/sh",
+            true
+        ));
+        assert!(is_runtime_reexec(
+            "/proc/self/fd/6",
+            "6",
+            "/memfd:runc_cloned:/proc/self/exe (deleted)",
+            false
+        ));
+        assert!(!is_runtime_reexec(
+            "/proc/self/fd/3",
+            "3",
+            "/memfd:x (deleted)",
+            false
+        ));
+        assert!(!is_runtime_reexec("/usr/bin/6", "6", "", true));
         let setup = |p, c| is_runtime_cgroup_setup(&ev(kind::FILE_WRITE, p, c, ""));
         let procs = "/sys/fs/cgroup/kubepods.slice/crio-ab.scope/container/cgroup.procs";
         assert!(setup(procs, "3")); // crun
@@ -1479,6 +1590,53 @@ mod tests {
             ["T1552.001"]
         );
         assert!(mitre(&Event::zeroed(), ProbeKind::Connect, &Facts::default()).is_empty());
+    }
+
+    #[test]
+    fn search_domain_tries_fold_into_the_name() {
+        let (mut seen, t) = (HashMap::new(), Instant::now());
+        let s = |seen: &mut HashMap<_, _>, name| searched_name(seen, 7, name, t);
+        // pool.supportxmr.com looked up from namespace demo
+        assert_eq!(
+            s(&mut seen, "pool.supportxmr.com.demo.svc.cluster.local").as_deref(),
+            Some("pool.supportxmr.com")
+        );
+        assert_eq!(
+            s(&mut seen, "pool.supportxmr.com.svc.cluster.local").as_deref(),
+            Some("pool.supportxmr.com")
+        );
+        assert_eq!(
+            s(&mut seen, "pool.supportxmr.com.cluster.local").as_deref(),
+            Some("pool.supportxmr.com")
+        );
+        assert_eq!(s(&mut seen, "pool.supportxmr.com"), None, "the name itself");
+        // A two-label name, and a service's own FQDN, are kept apart.
+        assert_eq!(
+            s(&mut seen, "mlab.sh.demo.svc.cluster.local").as_deref(),
+            Some("mlab.sh")
+        );
+        assert_eq!(
+            s(&mut seen, "mlab.sh.svc.cluster.local").as_deref(),
+            Some("mlab.sh")
+        );
+        assert_eq!(
+            s(&mut seen, "redis.other.svc.cluster.local"),
+            None,
+            "a service"
+        );
+        assert_eq!(s(&mut seen, "redis.demo.svc.cluster.local"), None);
+        assert_eq!(
+            s(
+                &mut seen,
+                "redis.demo.svc.cluster.local.demo.svc.cluster.local"
+            )
+            .as_deref(),
+            Some("redis.demo.svc.cluster.local")
+        );
+
+        let mut q = [0u8; 64];
+        encode_dns_name("pool.supportxmr.com", &mut q);
+        assert_eq!(dns_name(&q).as_deref(), Some("pool.supportxmr.com"));
     }
 
     #[test]

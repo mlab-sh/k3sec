@@ -28,7 +28,7 @@ use aya_ebpf::{
     },
     EbpfContext,
 };
-use k3sec_probe_common::{af, flag, kind, Event, AUX_LEN, FILENAME_LEN};
+use k3sec_probe_common::{af, flag, is_udp_reply, kind, Event, AUX_LEN, FILENAME_LEN};
 
 /// Ring buffer carrying events to userspace (2 MiB, ~6 000 events): room for
 /// an exec storm while userspace catches up.
@@ -458,7 +458,10 @@ fn try_egress<const TASK: bool>(ctx: &SkBuffContext) -> Result<(), i64> {
     let udp: [u8; 8] = ctx.load(l4)?;
     let dport = u16::from_be_bytes([udp[2], udp[3]]);
     let dns = dport == 53;
-    if !dns && FLAGS.get(flag::UDP).copied().unwrap_or(0) == 0 {
+    if !dns
+        && (FLAGS.get(flag::UDP).copied().unwrap_or(0) == 0
+            || is_udp_reply(u16::from_be_bytes([udp[0], udp[1]]), dport))
+    {
         return Ok(());
     }
     // The question (labels, type, class): the biggest fixed-size read the
