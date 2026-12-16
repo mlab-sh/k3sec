@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vuln.mlab.sh was summarised at `info`, as if clean, and never matched again.
   It is a `warning` now ("NOT checked for vulnerabilities … retried in 5 min"),
   and every such image is matched again in one batch every 5 minutes.
+- **`watch --vulns` without the privileges to read containers** (an
+  AppArmor profile, a missing capability) exited at start, taking the eBPF,
+  Kubernetes and audit events down with it: it logs an error and the other
+  sources go on. `--vulns` alone still fails at start.
 
 ## [v1.9.0]
 

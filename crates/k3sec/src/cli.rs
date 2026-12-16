@@ -191,10 +191,18 @@ async fn watch(kubeconfig: Option<PathBuf>, engine: Option<Engine>, args: WatchA
         None
     };
 
-    // Same fail-fast for --vulns: privileges and a valid --mlab-url.
+    // --vulns without the privileges to read containers: alone it has nothing
+    // to show (fail fast); next to other sources, they go on without it.
     let vuln_client = if args.vulns {
-        check_root_access()?;
-        Some(args.mlab.client()?)
+        let others = engine.is_none() || args.ebpf || args.logs || args.audit_log.is_some();
+        match check_root_access() {
+            Ok(()) => Some(args.mlab.client()?),
+            Err(e) if others => {
+                tracing::error!("--vulns disabled, the other sources go on: {e:#}");
+                None
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         None
     };

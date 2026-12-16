@@ -12,6 +12,9 @@ error: inventory needs root to read containers' filesystems (/proc/<pid>/root): 
 
 `inventory`, `vulns` and `watch --vulns` read other processes' roots. Run with
 `sudo`, or see [Deployment](Deployment). Checked before contacting the cluster.
+`watch` with other sources (Kubernetes events, `--ebpf`, `--audit-log`) logs
+it as `--vulns disabled, the other sources go on` and keeps running without
+vulnerabilities.
 
 In a pod that has root, `hostPID` and `SYS_PTRACE`, it is AppArmor: the
 runtime's default profile (`cri-containerd.apparmor.d`, Ubuntu / Debian /
