@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.1]
+
+### Changed
+
+- **Terminal output of `watch` and `vulns`** on a TTY: aligned columns and
+  severity labels, consecutive events of one object grouped, exact repeats
+  folded as `×N`, a pinned status line (source states, activity, rate,
+  counters) and a summary on Ctrl+C; `vulns` shows a spinner while it runs,
+  one section per image and a summary chart at the end. `-o json` and the
+  plain output (pipe, `NO_COLOR`, `TERM=dumb`) are unchanged;
+  `K3SEC_CLASSIC=1` brings the old output back.
+
 ## [v1.9.0]
 
 ### Added
