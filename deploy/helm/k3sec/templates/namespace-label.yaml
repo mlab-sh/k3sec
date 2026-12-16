@@ -1,0 +1,73 @@
+{{- if .Values.podSecurityLabel }}
+{{- $ns := .Release.Namespace }}
+{{- $hook := dict "helm.sh/hook" "pre-install,pre-upgrade" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+# hostPID, hostPath and BPF caps: refused where Pod Security enforces
+# `baseline` by default (Talos, RKE2, some managed clusters). The release
+# namespace is labelled `privileged` before the DaemonSet exists. A hook and
+# not a Namespace in the chart: `--create-namespace` creates it first, and
+# Helm refuses a chart resource that already exists.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: k3sec-namespace-label
+  namespace: {{ $ns }}
+  annotations: {{- merge (dict "helm.sh/hook-weight" "-1") $hook | toYaml | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: k3sec-namespace-label
+  annotations: {{- merge (dict "helm.sh/hook-weight" "-1") $hook | toYaml | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: [{{ $ns | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: k3sec-namespace-label
+  annotations: {{- merge (dict "helm.sh/hook-weight" "-1") $hook | toYaml | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: k3sec-namespace-label
+subjects:
+  - kind: ServiceAccount
+    name: k3sec-namespace-label
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k3sec-namespace-label
+  namespace: {{ $ns }}
+  annotations: {{- $hook | toYaml | nindent 4 }}
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      serviceAccountName: k3sec-namespace-label
+      restartPolicy: Never
+      # Admitted under `restricted`, whatever the namespace enforces yet.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: label
+          # ponytail: fixed kubectl image; a value for it if a mirror is needed (air gap).
+          image: registry.k8s.io/kubectl:v1.33.5
+          args:
+            - label
+            - --overwrite
+            - namespace
+            - {{ $ns }}
+            - pod-security.kubernetes.io/enforce=privileged
+            - pod-security.kubernetes.io/warn=privileged
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+{{- end }}

@@ -15,7 +15,7 @@ chmod 0700 "$conf"
 
 if [ -s "$code_file" ]; then
     mlab-agent --config "$conf" enroll --if-unenrolled \
-        --server "${MLAB_SERVER:-https://mlab.sh}" \
+        --server "${MLAB_SERVER:-https://siem.mlab.sh}" \
         --code-file "$code_file" \
         --label "${NODE_NAME:-$(cat /proc/sys/kernel/hostname)}" \
         ${MLAB_FINGERPRINT:+--expect-fingerprint "$MLAB_FINGERPRINT"}

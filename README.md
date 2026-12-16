@@ -131,17 +131,47 @@ page for the BPF toolchain setup.
 
 ## In a cluster, with mlab
 
-With an [mlab](https://mlab.sh) workspace, k3sec runs on every node next to
+With an [mlab](https://siem.mlab.sh) workspace, k3sec runs on every node next to
 **mlab-agent**, one pod per node: the agent owns the workspace identity and
 the only outbound connection, and starts `k3sec serve` as its tool. k3sec has
 no mlab key and talks to nothing but the Kubernetes API. Events, inventories
 and vulnerabilities show up in the workspace's **Cluster** tab.
 
+siem (workspace → Agents → Enrol an agent → A Kubernetes cluster) gives the
+enrolment code and a `k3sec-values.yaml` (server, mlab key fingerprint,
+policy). One command:
+
+```bash
+helm upgrade --install k3sec oci://ghcr.io/mlab-sh/charts/k3sec \
+  -n k3sec --create-namespace -f k3sec-values.yaml --set mlab.code=<enrolment code>
+```
+
+GitOps (Argo CD, Flux): keep the code out of the values, in a Secret with the
+key `code`, and name it:
+
+```bash
+kubectl -n k3sec create secret generic k3sec-enroll --from-literal=code=<enrolment code>
+helm upgrade --install k3sec oci://ghcr.io/mlab-sh/charts/k3sec \
+  -n k3sec --create-namespace -f k3sec-values.yaml --set mlab.existingSecret=k3sec-enroll
+```
+
+Update to a new version (the nodes keep their enrolment):
+
+```bash
+helm upgrade k3sec oci://ghcr.io/mlab-sh/charts/k3sec -n k3sec --reuse-values --set image.tag=<version>
+```
+
+The chart's values are in
+[`deploy/helm/k3sec/values.yaml`](deploy/helm/k3sec/values.yaml); a policy
+change rolls the pods. Without Helm,
+[`deploy/kubernetes/k3sec.yaml`](deploy/kubernetes/k3sec.yaml) is the same
+manifest, rendered from the chart:
+
 ```bash
 kubectl create namespace k3sec
 kubectl -n k3sec create secret generic k3sec-enroll --from-literal=code=<cluster enrolment code>
 curl -fsSLO https://raw.githubusercontent.com/mlab-sh/k3sec/main/deploy/kubernetes/k3sec.yaml
-# edit the k3sec-policy ConfigMap: upload host, what mlab may turn on
+# set MLAB_FINGERPRINT, and the k3sec-policy ConfigMap: upload host, what mlab may turn on
 kubectl apply -f k3sec.yaml
 ```
 

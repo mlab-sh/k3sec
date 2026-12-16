@@ -44,3 +44,31 @@ jobs:
         run: |
           cargo clippy -p k3sec-inventory --all-targets --features rpm -- -D warnings
           cargo test -p k3sec-inventory --features rpm
+
+  chart:
+    name: Helm chart · raw manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+
+      - name: Lint
+        run: helm lint deploy/helm/k3sec --strict --set mlab.fingerprint=SHA256:x --set mlab.code=x
+
+      # The required values fail at template time, with their message.
+      - name: Template
+        run: |
+          C=deploy/helm/k3sec
+          helm template k3sec $C -n k3sec --set mlab.fingerprint=SHA256:x --set mlab.code=x > /dev/null
+          helm template k3sec $C -n k3sec --set mlab.fingerprint=SHA256:x --set mlab.existingSecret=s > /dev/null
+          out=$(helm template k3sec $C --set mlab.code=x 2>&1) && exit 1
+          echo "$out" | grep 'mlab.fingerprint is required'
+          out=$(helm template k3sec $C --set mlab.fingerprint=SHA256:x 2>&1) && exit 1
+          echo "$out" | grep 'mlab.existingSecret'
+
+      # deploy/kubernetes/k3sec.yaml and the chart's version come from the
+      # chart and Cargo.toml: run deploy/helm/render-manifest.sh and commit.
+      - name: Raw manifest in sync
+        run: |
+          deploy/helm/render-manifest.sh
+          git diff --exit-code -- deploy/

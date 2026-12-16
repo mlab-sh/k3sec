@@ -128,7 +128,7 @@ unavailable").
 
 `kind: "audit"`. `metadata`: `user`, `verb`, `resource` (`pods/exec`),
 `source_ip`, `user_agent`, `code`, `mitre`. `payload`: the audit record. Sent
-to mlab.sh as a `k8s-event` (the v1 wire is frozen), told apart by its kind.
+to mlab (siem.mlab.sh) as a `k8s-event` (the v1 wire is frozen), told apart by its kind.
 See [Audit log detections](Audit-Log).
 
 ## Filtering recipes

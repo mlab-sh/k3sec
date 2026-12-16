@@ -235,3 +235,15 @@ jobs:
           tags: |
             ghcr.io/mlab-sh/k3sec:${{ env.VERSION }}
             ghcr.io/mlab-sh/k3sec:latest
+
+      # ---- Helm chart (oci://ghcr.io/mlab-sh/charts/k3sec), same version ----
+      - uses: azure/setup-helm@v4
+        if: inputs.publish
+      - name: Helm chart
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm package deploy/helm/k3sec --version "$VERSION" --app-version "$VERSION" -d chart
+          helm push "chart/k3sec-$VERSION.tgz" oci://ghcr.io/mlab-sh/charts

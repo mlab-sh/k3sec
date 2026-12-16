@@ -73,12 +73,35 @@ docker run --rm --privileged --pid=host --network host -v /:/host \
 
 ## As a DaemonSet, with mlab-agent
 
+One pod per node from `ghcr.io/mlab-sh/k3sec` (k3sec, mlab-agent, the
+rules). The agent enrols the node in an mlab workspace on
+[siem.mlab.sh](https://siem.mlab.sh), holds its keys and the only outbound
+connection, and starts `k3sec serve` as its tool ([Tool API](Tool-API)).
+Everything k3sec sees lands in the workspace's **Cluster** tab.
+
+With Helm, from the code and the `k3sec-values.yaml` siem gives:
+
+```bash
+helm upgrade --install k3sec oci://ghcr.io/mlab-sh/charts/k3sec \
+  -n k3sec --create-namespace -f k3sec-values.yaml --set mlab.code=<enrolment code>
+```
+
+| Value | |
+|---|---|
+| `mlab.server` | `https://siem.mlab.sh` |
+| `mlab.fingerprint` | the mlab key fingerprint siem shows with the code; required, enrolment fails against a server without this key |
+| `mlab.code` / `mlab.existingSecret` | the enrolment code (the chart keeps it in the Secret `k3sec-enroll`), or the name of a Secret with the key `code` (GitOps); one is required |
+| `policy` | the whole `policy.toml` below; a change rolls the pods |
+| `podSecurityLabel` | `true`: a pre-install hook (a `registry.k8s.io/kubectl` Job) labels the namespace Pod Security `privileged` |
+| `image`, `resources`, `nodeSelector`, `tolerations`, `affinity` | as usual; `image.tag` empty = the chart's version |
+
+Update: `helm upgrade k3sec oci://ghcr.io/mlab-sh/charts/k3sec -n k3sec
+--reuse-values --set image.tag=<version>`.
+
+Without Helm,
 [`deploy/kubernetes/k3sec.yaml`](https://github.com/mlab-sh/k3sec/blob/main/deploy/kubernetes/k3sec.yaml)
-runs one pod per node from `ghcr.io/mlab-sh/k3sec` (k3sec, mlab-agent, the
-rules). The agent enrols the node in an mlab workspace, holds its keys and the
-only outbound connection, and starts `k3sec serve` as its tool
-([Tool API](Tool-API)). Everything k3sec sees lands in the workspace's
-**Cluster** tab.
+is the same manifest, rendered from the chart; set `MLAB_FINGERPRINT` and the
+ConfigMap in it:
 
 ```bash
 kubectl create namespace k3sec
@@ -146,6 +169,16 @@ oc create namespace k3sec
 oc -n k3sec create secret generic k3sec-enroll --from-literal=code=<cluster enrolment code>
 oc apply -f k3sec.yaml -f https://raw.githubusercontent.com/mlab-sh/k3sec/main/deploy/openshift/scc.yaml
 oc -n k3sec get pods -o custom-columns=POD:.metadata.name,SCC:.metadata.annotations.openshift\.io/scc
+```
+
+With Helm: apply the SCC first, and leave the namespace labels to OpenShift
+(its label sync; the chart's labelling Job, run as UID 65534, is refused by
+`restricted-v2`):
+
+```bash
+oc apply -f https://raw.githubusercontent.com/mlab-sh/k3sec/main/deploy/openshift/scc.yaml
+helm upgrade --install k3sec oci://ghcr.io/mlab-sh/charts/k3sec -n k3sec --create-namespace \
+  -f k3sec-values.yaml --set mlab.code=<enrolment code> --set podSecurityLabel=false
 ```
 
 The SCC (`k3sec`, for the `k3sec:k3sec` service account only) grants exactly

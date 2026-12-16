@@ -2,7 +2,8 @@ name: Image
 
 # Builds ghcr.io/mlab-sh/k3sec again from a published release's binary, without
 # rebuilding anything: for a Dockerfile fix, or a new mlab-agent on apt.mlab.sh.
-# The release workflow builds the image of a new version itself.
+# The release workflow builds the image of a new version itself. The Helm chart
+# (oci://ghcr.io/mlab-sh/charts/k3sec) is published again with it, from main.
 on:
   workflow_dispatch:
     inputs:
@@ -31,7 +32,7 @@ jobs:
 
       # The Dockerfile from main (its fixes), the binary from the release.
       - name: Dockerfile from main
-        run: git fetch --depth 1 origin main && git checkout origin/main -- deploy/Dockerfile deploy/entrypoint.sh
+        run: git fetch --depth 1 origin main && git checkout origin/main -- deploy/Dockerfile deploy/entrypoint.sh deploy/helm
 
       - name: Release binary
         run: |
@@ -60,3 +61,11 @@ jobs:
       - name: Check the image
         run: |
           docker run --rm --entrypoint sh "ghcr.io/mlab-sh/k3sec:$VERSION" -c 'k3sec --version && mlab-agent --version'
+
+      - uses: azure/setup-helm@v4
+      - name: Helm chart
+        run: |
+          echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm lint deploy/helm/k3sec --strict --set mlab.fingerprint=SHA256:x --set mlab.code=x
+          helm package deploy/helm/k3sec --version "$VERSION" --app-version "$VERSION" -d chart
+          helm push "chart/k3sec-$VERSION.tgz" oci://ghcr.io/mlab-sh/charts

@@ -1,6 +1,6 @@
 # Tool API (mlab-agent integration)
 
-With an [mlab](https://mlab.sh) workspace, k3sec runs as a **tool of the
+With an [mlab](https://siem.mlab.sh) workspace, k3sec runs as a **tool of the
 mlab-agent** on each node: the agent starts `k3sec serve` as a child process,
 pinned to the SHA-256 of its binary in the agent's local policy, and talks to
 it on stdin/stdout. k3sec holds no mlab key and opens no connection to mlab or

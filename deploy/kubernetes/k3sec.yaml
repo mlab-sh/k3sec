@@ -1,13 +1,12 @@
-# k3sec with mlab-agent, one pod per node.
-#
-# The agent holds the workspace identity and the only outbound connection
-# (to mlab's relay); it starts `k3sec serve` as its tool. k3sec has no mlab
-# key and reaches nothing but the Kubernetes API.
+# k3sec with mlab-agent, one pod per node. Generated from the Helm chart
+# (deploy/helm/render-manifest.sh): edit deploy/helm/k3sec, not this file.
+# With Helm, prefer the chart: see the README, "In a cluster, with mlab".
 #
 # Before applying:
 #   kubectl create namespace k3sec
 #   kubectl -n k3sec create secret generic k3sec-enroll --from-literal=code=<enrolment code>
-# Then edit the ConfigMap (upload host, policy ceiling) and apply this file.
+# Then set MLAB_FINGERPRINT (the mlab key fingerprint siem shows with the
+# code) and the ConfigMap (upload host, policy ceiling), and apply this file.
 # See the wiki's Deployment page.
 apiVersion: v1
 kind: Namespace
@@ -24,6 +23,38 @@ kind: ServiceAccount
 metadata:
   name: k3sec
   namespace: k3sec
+---
+# The agent's local policy. The host admin owns it: mlab can only choose a
+# k3sec config within [tools.k3sec.settings]. @K3SEC_SHA256@ and @NODE_NAME@
+# are filled at start (the image's k3sec binary, this node).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k3sec-policy
+  namespace: k3sec
+data:
+  policy.toml: |
+    enabled = true
+    # The relay's upload host, as shown by mlab's policy editor.
+    upload_hosts = ["<account>.eu.r2.cloudflarestorage.com"]
+
+    [tools.k3sec]
+    path = "/usr/bin/k3sec"
+    sha256 = "@K3SEC_SHA256@"
+    enabled = true
+    # Closed list: what mlab may call (k3sec refuses anything else too).
+    allowed_ops = ["status", "configure", "events_since", "inventory", "sbom"]
+
+    [tools.k3sec.settings]
+    node = "@NODE_NAME@"
+    allow_k8s_events = true
+    allow_logs = false
+    allow_ebpf = true
+    allow_rules = true
+    allow_vulns = true
+    namespaces = []
+    rulesets = ["/usr/share/k3sec/rules"]
+    allow_remote_rules = false
 ---
 # Read-only, the strict minimum k3sec uses.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -61,38 +92,6 @@ subjects:
     name: k3sec
     namespace: k3sec
 ---
-# The agent's local policy. The host admin owns it: mlab can only choose a
-# k3sec config within [tools.k3sec.settings]. @K3SEC_SHA256@ and @NODE_NAME@
-# are filled at start (the image's k3sec binary, this node).
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: k3sec-policy
-  namespace: k3sec
-data:
-  policy.toml: |
-    enabled = true
-    # The relay's upload host, as shown by mlab's policy editor.
-    upload_hosts = ["<account>.eu.r2.cloudflarestorage.com"]
-
-    [tools.k3sec]
-    path = "/usr/bin/k3sec"
-    sha256 = "@K3SEC_SHA256@"
-    enabled = true
-    # Closed list: what mlab may call (k3sec refuses anything else too).
-    allowed_ops = ["status", "configure", "events_since", "inventory", "sbom"]
-
-    [tools.k3sec.settings]
-    node = "@NODE_NAME@"
-    allow_k8s_events = true
-    allow_logs = false
-    allow_ebpf = true
-    allow_rules = true
-    allow_vulns = true
-    namespaces = []
-    rulesets = ["/usr/share/k3sec/rules"]
-    allow_remote_rules = false
----
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -105,31 +104,40 @@ spec:
   template:
     metadata:
       labels: { app.kubernetes.io/name: k3sec }
+      annotations:
+        # A policy change rolls the pods.
+        checksum/policy: 5dc888b699b14a7b71020562b7fc30327be5746025a9e05ea627346a05ec2c82
     spec:
       serviceAccountName: k3sec
       # Container processes, their /proc/<pid>/root and maps: the host's PIDs.
       hostPID: true
       tolerations:
-        - operator: Exists # every node, control plane included
-      # Not on serverless nodes (EKS Fargate, virtual kubelet): no host there,
-      # the pod would stay pending.
+        - operator: Exists
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
-              - matchExpressions:
-                  - { key: eks.amazonaws.com/compute-type, operator: NotIn, values: [fargate] }
-                  - { key: type, operator: NotIn, values: [virtual-kubelet] }
+            - matchExpressions:
+              - key: eks.amazonaws.com/compute-type
+                operator: NotIn
+                values:
+                - fargate
+              - key: type
+                operator: NotIn
+                values:
+                - virtual-kubelet
       containers:
         - name: k3sec
-          image: ghcr.io/mlab-sh/k3sec:1.9.1
+          image: ghcr.io/mlab-sh/k3sec:1.9.2
           env:
             - name: NODE_NAME
               valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
             - name: MLAB_SERVER
-              value: https://mlab.sh
-            # - name: MLAB_FINGERPRINT   # mlab key fingerprint shown with the code
-            #   value: "...."
+              value: "https://siem.mlab.sh"
+            # The mlab key fingerprint shown with the code: enrolment fails
+            # against a server without this key.
+            - name: MLAB_FINGERPRINT
+              value: "<fingerprint shown with the code>"
           securityContext:
             runAsUser: 0
             # Other processes' /proc/<pid>/root, maps and exe are ptrace reads,
@@ -148,8 +156,11 @@ spec:
                 - DAC_READ_SEARCH # files of any owner inside containers
                 - NET_ADMIN # the DNS / UDP egress program on the root cgroup
           resources:
-            requests: { cpu: 50m, memory: 128Mi }
-            limits: { memory: 512Mi }
+            limits:
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
           volumeMounts:
             - { name: state, mountPath: /var/lib/mlab-agent }
             - { name: policy, mountPath: /etc/k3sec, readOnly: true }

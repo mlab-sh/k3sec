@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.2]
+
+### Added
+
+- **Helm chart** `oci://ghcr.io/mlab-sh/charts/k3sec` (`deploy/helm/k3sec`),
+  published with the image at each release: one `helm upgrade --install` with
+  the values file siem gives, `mlab.existingSecret` for GitOps, updates with
+  `--reuse-values --set image.tag=<version>`. A policy change rolls the pods.
+  `deploy/kubernetes/k3sec.yaml` is now rendered from it
+  (`deploy/helm/render-manifest.sh`, checked in CI).
+
+### Changed
+
+- **mlab server: `https://siem.mlab.sh`** by default (manifest, image
+  entrypoint): workspaces and agent enrolment moved there; `https://mlab.sh`
+  answers `410 moved_to_siem`. The manifest now sets `MLAB_FINGERPRINT`.
+
 ## [v1.9.1]
 
 ### Changed

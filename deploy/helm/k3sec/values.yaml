@@ -1,0 +1,69 @@
+# k3sec with mlab-agent, one pod per node. mlab's siem generates a values file
+# against these keys (the names are a contract: do not rename them).
+
+image:
+  repository: ghcr.io/mlab-sh/k3sec
+  tag: "" # "" = the chart's appVersion
+
+mlab:
+  # Where workspaces and agent enrolment live.
+  server: https://siem.mlab.sh
+  # The mlab key fingerprint siem shows with the enrolment code. Required: the
+  # agent refuses to enrol with a server that does not hold this key.
+  fingerprint: ""
+  # The cluster enrolment code: the chart keeps it in the Secret k3sec-enroll.
+  code: ""
+  # Or the name of an existing Secret with the key `code` (GitOps). One of
+  # code / existingSecret is required.
+  existingSecret: ""
+
+# The agent's local policy (policy.toml), owned by the host admin: mlab can
+# only choose a k3sec config within [tools.k3sec.settings]. @K3SEC_SHA256@ and
+# @NODE_NAME@ are filled at start (the image's k3sec binary, this node).
+# Changing it rolls the pods.
+policy: |
+  enabled = true
+  # The relay's upload host, as shown by mlab's policy editor.
+  upload_hosts = ["<account>.eu.r2.cloudflarestorage.com"]
+
+  [tools.k3sec]
+  path = "/usr/bin/k3sec"
+  sha256 = "@K3SEC_SHA256@"
+  enabled = true
+  # Closed list: what mlab may call (k3sec refuses anything else too).
+  allowed_ops = ["status", "configure", "events_since", "inventory", "sbom"]
+
+  [tools.k3sec.settings]
+  node = "@NODE_NAME@"
+  allow_k8s_events = true
+  allow_logs = false
+  allow_ebpf = true
+  allow_rules = true
+  allow_vulns = true
+  namespaces = []
+  rulesets = ["/usr/share/k3sec/rules"]
+  allow_remote_rules = false
+
+# hostPID, hostPath and BPF caps: refused where Pod Security enforces
+# `baseline` by default (Talos, RKE2, some managed clusters). true labels the
+# release namespace `privileged`.
+podSecurityLabel: true
+
+resources:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+
+nodeSelector: {}
+
+tolerations:
+  - operator: Exists # every node, control plane included
+
+# Not on serverless nodes (EKS Fargate, virtual kubelet): no host there, the
+# pod would stay pending.
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - { key: eks.amazonaws.com/compute-type, operator: NotIn, values: [fargate] }
+            - { key: type, operator: NotIn, values: [virtual-kubelet] }
