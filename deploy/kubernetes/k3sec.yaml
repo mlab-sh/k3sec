@@ -23,6 +23,7 @@ kind: ServiceAccount
 metadata:
   name: k3sec
   namespace: k3sec
+
 ---
 # The agent's local policy. The host admin owns it: mlab can only choose a
 # k3sec config within [tools.k3sec.settings]. @K3SEC_SHA256@ and @NODE_NAME@
@@ -55,6 +56,8 @@ data:
     namespaces = []
     rulesets = ["/usr/share/k3sec/rules"]
     allow_remote_rules = false
+
+
 ---
 # Read-only, the strict minimum k3sec uses.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -78,6 +81,7 @@ rules:
     resources: ["namespaces"]
     resourceNames: ["kube-system"] # cluster id: the UID of kube-system
     verbs: ["get"]
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -91,6 +95,7 @@ subjects:
   - kind: ServiceAccount
     name: k3sec
     namespace: k3sec
+
 ---
 apiVersion: apps/v1
 kind: DaemonSet
