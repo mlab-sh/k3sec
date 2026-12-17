@@ -202,6 +202,7 @@ pub fn node_inventory(v: &NodeVersions, match_kernel: bool) -> ImageInventory {
         p.version = ver.to_string();
         packages.push(p);
     }
+    let mut warnings = Vec::new();
     if !v.kernel.is_empty() {
         let upstream: String = v
             .kernel
@@ -219,6 +220,10 @@ pub fn node_inventory(v: &NodeVersions, match_kernel: bool) -> ImageInventory {
             p.coordinate = Some(Coordinate::Cpe {
                 cpe: format!("cpe:2.3:o:linux:linux_kernel:{upstream}:*:*:*:*:*:*:*"),
             });
+            warnings.push(format!(
+                "kernel {} matched by its upstream version {upstream} (NVD CPE): distro backports are not known, its KEV hits are not escalated",
+                v.kernel
+            ));
         }
         packages.push(p);
     }
@@ -235,7 +240,7 @@ pub fn node_inventory(v: &NodeVersions, match_kernel: bool) -> ImageInventory {
         containers: Vec::new(),
         packages,
         mapped_files: 0,
-        warnings: Vec::new(),
+        warnings,
     }
 }
 
@@ -387,5 +392,6 @@ mod tests {
                 cpe: "cpe:2.3:o:linux:linux_kernel:6.8.0:*:*:*:*:*:*:*".into()
             })
         );
+        assert!(with_kernel.warnings[0].contains("backports are not known"));
     }
 }

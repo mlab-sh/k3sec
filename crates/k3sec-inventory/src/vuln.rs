@@ -193,6 +193,12 @@ impl Finding {
         self.kev == Some(true)
     }
 
+    /// The node kernel matched by its upstream version (`--match-kernel`):
+    /// distro backports are not known, so it is a lead, not a verdict.
+    pub fn is_upstream_kernel(&self) -> bool {
+        self.purl.starts_with("pkg:generic/linux@")
+    }
+
     /// Triage order: loaded+KEV, loaded, KEV, rest; then severity, CVSS.
     pub fn sort_key(&self) -> impl Ord {
         let loaded = self.reachability == Reachability::Loaded;

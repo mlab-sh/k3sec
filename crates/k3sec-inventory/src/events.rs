@@ -5,9 +5,10 @@ use k3sec_core::{SecEvent, Severity, Source};
 use crate::model::{ImageInventory, Reachability};
 use crate::vuln::{Finding, ImageVulns, VulnSeverity};
 
-/// CVSS band → event severity; a loaded KEV is always critical.
+/// CVSS band → event severity; a loaded KEV is always critical, except on the
+/// upstream-matched kernel (distro backports unknown: no KEV escalation).
 pub fn event_severity(f: &Finding) -> Severity {
-    if f.is_kev() && f.reachability == Reachability::Loaded {
+    if f.is_kev() && f.reachability == Reachability::Loaded && !f.is_upstream_kernel() {
         return Severity::Critical;
     }
     match f.severity {
@@ -210,6 +211,16 @@ mod tests {
         assert_eq!(
             event_severity(&f(Reachability::Loaded, false, VulnSeverity::Medium)),
             Severity::Warning
+        );
+        let kernel = Finding {
+            package: "linux".into(),
+            purl: "pkg:generic/linux@6.8.0-45-generic".into(),
+            ..f(Reachability::Loaded, true, VulnSeverity::Medium)
+        };
+        assert_eq!(
+            event_severity(&kernel),
+            Severity::Warning,
+            "no KEV escalation"
         );
     }
 

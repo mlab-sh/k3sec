@@ -3,8 +3,8 @@ name: k3sec
 description: k3sec with mlab-agent, one pod per node, connected to an mlab workspace
 type: application
 # Both follow [workspace.package] version (deploy/helm/render-manifest.sh).
-version: 1.9.2
-appVersion: "1.9.2"
+version: 1.9.3
+appVersion: "1.9.3"
 home: https://github.com/mlab-sh/k3sec
 sources: [https://github.com/mlab-sh/k3sec]
 icon: https://raw.githubusercontent.com/mlab-sh/k3sec/main/.github/banner.png

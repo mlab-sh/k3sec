@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v1.9.3]
+
+### Fixed
+
+- **Kernel CVEs matched on the upstream version are no longer escalated.**
+  With `--match-kernel`, a distro kernel (`6.8.0-45-generic`) is matched as
+  upstream `linux_kernel:6.8.0`, which cannot see the fixes the distribution
+  backported. Its KEV hits keep their CVSS band instead of being forced to
+  Critical in `watch --vulns` events, and the node inventory carries a warning
+  saying so. Still opt-in, still counted in the totals.
+
 ## [v1.9.2]
 
 ### Added
