@@ -26,7 +26,7 @@ jobs:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: v${{ inputs.version }}
 
@@ -41,13 +41,13 @@ jobs:
           mkdir -p dist
           cp "rel/k3sec-$VERSION-x86_64-unknown-linux-gnu/k3sec" dist/k3sec-linux-amd64
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: deploy/Dockerfile
@@ -62,7 +62,7 @@ jobs:
         run: |
           docker run --rm --entrypoint sh "ghcr.io/mlab-sh/k3sec:$VERSION" -c 'k3sec --version && mlab-agent --version'
 
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: Helm chart
         run: |
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
